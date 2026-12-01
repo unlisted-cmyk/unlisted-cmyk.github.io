@@ -1,0 +1,16 @@
+Compiled with no errors (0 warning(s)).
+for: 0,2,3,
+while: n=9 k=16
+repeat: 10
+down 10
+down 7
+down 4
+down 1
+a=0 b=0
+a=0 b=1
+a=2 b=0
+a=2 b=1
+medium
+else branch
+FINISHED
+rc=0

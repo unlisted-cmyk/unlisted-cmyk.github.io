@@ -1,0 +1,17 @@
+WARNING l.74: Log+ infers the type: you can remove U8
+WARNING l.75: Log+ infers the type: you can remove F32
+Compiled with no errors (2 warning(s)).
+1: Undeclared variable: nope
+2: Undeclared variable: nada
+3: Invalid operands for -
+4: Invalid operand for -
+5: Undeclared variable: zzz a=3
+6: The For step cannot be 0
+7: Undeclared variable: q1
+8: Cannot convert to number
+9: Invalid expression
+10: Invalid expression: unexpected character '{'
+11: Cannot compare these values
+done
+ERROR l.106: Undeclared variable: oops
+rc=2

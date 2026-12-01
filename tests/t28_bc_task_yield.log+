@@ -1,0 +1,15 @@
+<log+>
+Var:flag("Value;0")
+Var:spins("Value;0")
+Task:tk
+{
+ Wait("ms;50")
+ Set:flag("Value;1")
+}
+While(flag==0)
+{
+ Set:spins("Value;spins+1")
+}
+Print("main saw the flag set by the task")
+Join:tk
+Print("end")

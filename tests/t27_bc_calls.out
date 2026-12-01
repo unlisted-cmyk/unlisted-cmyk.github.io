@@ -1,0 +1,13 @@
+Compiled with no errors (0 warning(s)).
+fact 3628800
+find 2
+find -1
+loopret 500
+shadow 99 global 1
+late 51
+switch-continue 22
+try-break i=3
+each 4
+task 100
+FINISHED
+rc=0

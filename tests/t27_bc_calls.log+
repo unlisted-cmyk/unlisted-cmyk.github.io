@@ -1,0 +1,120 @@
+<log+>
+Def:fact(n)
+{
+ If(n<=1)
+ {
+  Return("Value;1")
+ }
+ Var:r("Value;0")
+ Call:fact(n-1)("Into;r")
+ Return("Value;n*r")
+}
+Var:f("Value;0")
+Call:fact(10)("Into;f")
+Print("fact {f}")
+Def:find(lst,v)
+{
+ For:i(0,lst.length)
+ {
+  If(lst[i]==v)
+  {
+   Return("Value;i")
+  }
+ }
+ Return("Value;-1")
+}
+Var:L("List;5,6,7,8")
+Var:p("Value;0")
+Call:find(L,7)("Into;p")
+Print("find {p}")
+Call:find(L,99)("Into;p")
+Print("find {p}")
+Def:loopret()
+{
+ Var:i("Value;0")
+ While(true)
+ {
+  Set:i("Value;i+1")
+  If(i==5)
+  {
+   Return("Value;i*100")
+  }
+ }
+}
+Call:loopret()("Into;p")
+Print("loopret {p}")
+Var:g("Value;1")
+Def:shadow()
+{
+ Var:g("Value;99")
+ Return("Value;g")
+}
+Call:shadow()("Into;p")
+Print("shadow {p} global {g}")
+Def:late()
+{
+ Var:before("Value;g")
+ Var:g("Value;50")
+ Return("Value;before+g")
+}
+Call:late()("Into;p")
+Print("late {p}")
+Var:t("Value;0")
+For:i(0,3)
+{
+ Switch(i)
+ {
+  Case(1)
+  {
+   Continue
+  }
+  Default
+  {
+   Set:t("Value;t+10")
+  }
+ }
+ Set:t("Value;t+1")
+}
+Print("switch-continue {t}")
+For:i(0,10)
+{
+ Try
+ {
+  If(i==3)
+  {
+   Break
+  }
+ }
+ Catch:e
+ {
+  Print("no")
+ }
+}
+Print("try-break i={i}")
+Var:Q("List;1,2,3,4")
+Var:tot("Value;0")
+Each:v(Q)
+{
+ If(v==2)
+ {
+  Continue
+ }
+ If(v==4)
+ {
+  Break
+ }
+ Set:tot("Value;tot+v")
+}
+Print("each {tot}")
+Var:cnt("Value;0")
+Task:w1
+{
+ Var:j("Value;0")
+ While(j<100)
+ {
+  Set:j("Value;j+1")
+ }
+ Set:cnt("Value;j")
+}
+Join:w1
+Print("task {cnt}")

@@ -1,0 +1,19 @@
+WARNING l.14: Log+ infers the type: you can remove U8
+WARNING l.17: Log+ infers the type: you can remove I32
+Compiled with no errors (2 warning(s)).
+9 5 14 3.5 1 49 2 7 5 28 3
+false true true false true false true false
+false true false -7 -8 7
+yes no
+hola! 4 o 2 3 undefined
+dflt 7 true false Infinity Infinity NaN
+4 9 3 3.141592653589793
+true true 12
+u8 wrap: 4
+i32 wrap: -2147483648
+redeclare: 42
+undef: undefined
+dict 1
+aug 20
+FINISHED
+rc=0

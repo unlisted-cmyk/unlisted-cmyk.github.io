@@ -57,6 +57,12 @@ run_case t10_uart_loopback  t10_uart_loopback.log+
 run_case e06_bus_badop      e06_bus_badop.log+ --check
 run_case e03_disk_escape    e03_disk_escape.log+
 run_case e03_disk_allowed   e03_disk_escape.log+ --allow-disk
+# v2.2 bytecode VM: the .out files of these cases were produced by the old tree-walking engine (--no-bytecode) and must be identical with the VM
+run_case t24_bc_flow        t24_bc_flow.log+
+run_case t25_bc_expr        t25_bc_expr.log+
+run_case t26_bc_errors      t26_bc_errors.log+
+run_case t27_bc_calls       t27_bc_calls.log+
+RT=1 run_case t28_bc_task_yield t28_bc_task_yield.log+
 # Pin virtual (no --hw) works everywhere; --hw tests only make sense where real GPIO code exists (Linux/macOS builds).
 run_case e04_pin_virtual    e04_pin_noperm.log+
 if [ "$HOST" = unix ]; then

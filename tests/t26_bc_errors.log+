@@ -1,0 +1,107 @@
+<log+>
+Var:a("Value;1")
+Try
+{
+ Set:nope("Value;1+nada")
+}
+Catch:e
+{
+ Print("1: {e}")
+}
+Try
+{
+ Set:a("Value;1+nada")
+}
+Catch:e
+{
+ Print("2: {e}")
+}
+Try
+{
+ Var:x("Value;'a'-1")
+}
+Catch:e
+{
+ Print("3: {e}")
+}
+Try
+{
+ Var:x("Value;-'a'")
+}
+Catch:e
+{
+ Print("4: {e}")
+}
+Try
+{
+ While(a<5)
+ {
+  Set:a("Value;a+1")
+  If(a==3)
+  {
+   Var:y("Value;zzz")
+  }
+ }
+}
+Catch:e
+{
+ Print("5: {e} a={a}")
+}
+Try
+{
+ For:i(0,5,0)
+ {
+  Print("never")
+ }
+}
+Catch:e
+{
+ Print("6: {e}")
+}
+Try
+{
+ If(q1>2)
+ {
+  Print("never")
+ }
+}
+Catch:e
+{
+ Print("7: {e}")
+}
+Try
+{
+ Var:U8:b("Value;'abc'")
+ Var:F32:f("Value;'abc'")
+}
+Catch:e
+{
+ Print("8: {e}")
+}
+Try
+{
+ Var:x("Value;1 +")
+}
+Catch:e
+{
+ Print("9: {e}")
+}
+Try
+{
+ Var:x("Value;{}[")
+}
+Catch:e
+{
+ Print("10: {e}")
+}
+Try
+{
+ Print("{1<'a'}")
+}
+Catch:e
+{
+ Print("11: {e}")
+}
+Print("done")
+Var:last("Value;1/0+oops")
+Print("not reached")

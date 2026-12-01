@@ -1,0 +1,77 @@
+<log+>
+Var:out("Text;")
+For:i(0,5)
+{
+ If(i==1)
+ {
+  Continue
+ }
+ If(i==4)
+ {
+  Break
+ }
+ Set:out("Text;{out}{i},")
+}
+Print("for: {out}")
+Var:n("Value;0")
+Var:k("Value;0")
+While(n<10)
+{
+ Set:n("Value;n+1")
+ If(n%2==0)
+ {
+  Continue
+ }
+ If(n>7)
+ {
+  Break
+ }
+ Set:k("Value;k+n")
+}
+Print("while: n={n} k={k}")
+Var:c("Value;0")
+Repeat(5)
+{
+ Set:c("Value;c+2")
+}
+Print("repeat: {c}")
+For:i(10,0,-3)
+{
+ Print("down {i}")
+}
+For:a(0,3)
+{
+ For:b(0,3)
+ {
+  If(b==2)
+  {
+   Break
+  }
+  If(a==1)
+  {
+   Continue
+  }
+  Print("a={a} b={b}")
+ }
+}
+Var:x("Value;5")
+If(x<3)
+{
+ Print("small")
+}
+ElseIf(x<6)
+{
+ Print("medium")
+}
+Else
+{
+ Print("big")
+}
+If(x>100)
+{
+ Print("no")
+}
+Else
+{
+ Print("else branch")
+}
