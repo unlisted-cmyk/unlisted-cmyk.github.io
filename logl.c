@@ -218,14 +218,19 @@ static void vdrop(Val v){
 static void lpush(List *l, Val v){ if(l->n == l->cap){ l->cap = l->cap ? l->cap * 2 : 8; l->a = xr(l->a, l->cap * sizeof(Val)); } l->a[l->n++] = v; }
 static int dfind(Dict *d, const char *k){ for(int i = 0; i < d->n; i++) if(!strcmp(d->k[i], k)) return i; return -1; }
 static Val *dget(Dict *d, const char *k){ int i = dfind(d, k); return i < 0 ? NULL : &d->v[i]; }
+/* v2.2 bytecode: g_epoch changes whenever a dictionary gains or loses a key or a scope is created/destroyed; the VM's inline variable caches
+ * (Scope*, Dict*, index) are only trusted while the epoch is the same (all of this runs under the GIL). */
+static unsigned long long g_epoch = 1;
 static int dset(Dict *d, const char *k, Val v){ /* toma posesion de v */
   int i = dfind(d, k);
   if(i >= 0){ vdrop(d->v[i]); d->v[i] = v; return i; }
+  g_epoch++;
   if(d->n == d->cap){ d->cap = d->cap ? d->cap * 2 : 8; d->k = xr(d->k, d->cap * sizeof(char *)); d->v = xr(d->v, d->cap * sizeof(Val)); d->ty = xr(d->ty, d->cap); }
   d->k[d->n] = xs(k); d->v[d->n] = v; d->ty[d->n] = -1; return d->n++;
 }
 static void dremove(Dict *d, const char *k){
   int i = dfind(d, k); if(i < 0) return;
+  g_epoch++;
   free(d->k[i]); vdrop(d->v[i]);
   for(int j = i; j < d->n - 1; j++){ d->k[j] = d->k[j+1]; d->v[j] = d->v[j+1]; d->ty[j] = d->ty[j+1]; }
   d->n--;
@@ -398,11 +403,13 @@ struct Scope { int rc; Dict *v; Scope *p; Fn *fns; int nfn, cfn; int xd; };
 static Scope *scope_new(Scope *parent){
   Scope *s = calloc(1, sizeof *s); s->rc = 1; Val d = Vd(); s->v = DP(d); s->p = parent;
   if(parent) parent->rc++;
+  g_epoch++;
   return s;
 }
 static void scope_ref(Scope *s){ s->rc++; }
 static void scope_unref(Scope *s){
   if(--s->rc > 0) return;
+  g_epoch++;
   Val d; d.t = T_DICT; d.u.p = s->v; vdrop(d);
   for(int i = 0; i < s->nfn; i++) free(s->fns[i].name);
   free(s->fns);
@@ -790,7 +797,8 @@ KWLIST
 };
 static int kwid(const char *l){ for(int i = 0; i < K_COUNT; i++) if(!strcmp(KWN[i], l)) return i; return -1; }
 
-typedef struct { Stmt **v; int n, cap; } SL;
+struct Chunk;   /* v2.2: bytecode of a statement list, built the first time the list runs */
+typedef struct { Stmt **v; int n, cap; struct Chunk *bc; } SL;
 struct Stmt {
   int n, lg, kw, bad, has_alt, elif, has_body;
   const char *why;
@@ -4358,7 +4366,314 @@ static int lp(SL *b, Scope *sc){ /* 0 sigue, -1 break consumido, >0 propagar */
   int st = ex(b, sc);
   if(st == ST_BRK) return -1; if(st == ST_CNT || st == ST_OK) return 0; return st;
 }
-static int ex(SL *ns, Scope *sc){
+/* ---------------------------------------------------------------- v2.2: bytecode VM
+ * Every statement list (SL) is compiled the first time it runs into a Chunk of Ins (a stack machine). What is compiled: expressions, Var/Set (plain forms),
+ * If/ElseIf/Else, While, Repeat, For, Break, Continue, Return. Every other instruction is executed by OP_STMT, which calls the same one() as before, so
+ * its behavior, its error messages and its line numbers are unchanged. Anything the compiler cannot compile safely (an invalid expression, a missing argument,
+ * Text; options...) also becomes OP_STMT, so the error shows up at run time at the right moment, exactly like in the tree walker.
+ * The old tree walker is still here (ex_tree): --no-bytecode or LOGL_NO_BYTECODE=1 selects it, which is how the two engines are compared in the tests. */
+static int g_bc = 1;
+
+enum { OP_STMT, OP_LINE, OP_PRE, OP_NUM, OP_STR, OP_UND, OP_LOAD, OP_UN, OP_BIN, OP_JF, OP_JMP, OP_JAND, OP_JOR, OP_JNC, OP_JFP, OP_MEMBER, OP_INDEX, OP_TREE,
+       OP_SETCHK, OP_SETV, OP_VARD, OP_RET, OP_RETV, OP_FORINIT, OP_FORTEST, OP_FORSET, OP_FORSTEP, OP_REPINIT, OP_REPTEST, OP_REPSTEP };
+typedef struct { int op, a, b; union { void *p; double d; } u; } Ins;
+typedef struct { Scope *sc; Dict *d; unsigned long long ep; int idx; const char *name; Node *n; int kind; } IC;   /* inline cache of one variable access site */
+typedef struct Chunk { Ins *c; int n, cap, cur, maxstk, nreg; } Chunk;
+typedef struct Loop { int *bp, *cp; int nb, cb, nc, cc; struct Loop *up; } Loop;   /* pending Break / Continue jumps of the loop being compiled */
+
+static int emit(Chunk *c, int op, int a, int b, void *p){
+  if(c->n == c->cap){ c->cap = c->cap ? c->cap * 2 : 32; c->c = xr(c->c, c->cap * sizeof(Ins)); }
+  Ins *i = &c->c[c->n]; i->op = op; i->a = a; i->b = b; i->u.p = p; return c->n++;
+}
+static void sk(Chunk *c, int d){ c->cur += d; if(c->cur > c->maxstk) c->maxstk = c->cur; }
+static void lp_push(int **v, int *n, int *cap, int x){ if(*n == *cap){ *cap = *cap ? *cap * 2 : 8; *v = xr(*v, *cap * sizeof(int)); } (*v)[(*n)++] = x; }
+static void patch(Chunk *c, int ref, int target){ Ins *i = &c->c[ref >> 1]; if(ref & 1) i->b = target; else i->a = target; }
+static void loop_end(Chunk *c, Loop *l, int brk, int cnt){
+  for(int i = 0; i < l->nb; i++) patch(c, l->bp[i], brk);
+  for(int i = 0; i < l->nc; i++) patch(c, l->cp[i], cnt);
+  free(l->bp); free(l->cp);
+}
+static IC *ic_new(const char *name, Node *n){
+  IC *ic = calloc(1, sizeof *ic); ic->name = name; ic->n = n;
+  if(n){ const char *s = n->s; ic->kind = !strcmp(s, "true") ? 1 : !strcmp(s, "false") ? 2 : (!strcmp(s, "null") || !strcmp(s, "undefined")) ? 3 : 0; }
+  return ic;
+}
+/* variable found through the scope chain, using the inline cache while nothing was declared/removed since */
+static inline Val *ic_find(IC *ic, Scope *sc, Dict **dd, int *ix){
+  if(ic->sc == sc && ic->ep == g_epoch){ *dd = ic->d; *ix = ic->idx; return &ic->d->v[ic->idx]; }
+  Val *p = slookup(sc, ic->name, dd, ix);
+  if(p){ ic->sc = sc; ic->d = *dd; ic->idx = *ix; ic->ep = g_epoch; }
+  return p;
+}
+/* variable of the CURRENT scope only (Var declares, For sets its counter there) */
+static inline int ic_local(IC *ic, Scope *sc){
+  if(ic->sc == sc && ic->ep == g_epoch && ic->d == sc->v) return ic->idx;
+  int i = dfind(sc->v, ic->name);
+  if(i >= 0){ ic->sc = sc; ic->d = sc->v; ic->ep = g_epoch; ic->idx = i; }
+  return i;
+}
+
+/* compile() may raise a Log error (invalid expression): catch it and return NULL so the statement is left to the tree path */
+static Node *cg_try_compile(const char *e){
+  jmp_buf jb, *old = T->jb; Node *volatile r = NULL; T->jb = &jb;
+  if(!setjmp(jb)) r = compile(e);
+  T->jb = old; return r;
+}
+
+static void cg_expr(Chunk *c, Node *n){
+  switch(n->k){
+  case 'n': { int i = emit(c, OP_NUM, 0, 0, NULL); c->c[i].u.d = n->n; sk(c, 1); return; }
+  case 's': emit(c, OP_STR, 0, 0, n->s); sk(c, 1); return;
+  case 'i': emit(c, OP_LOAD, 0, 0, ic_new(n->s, n)); sk(c, 1); return;
+  case 'u': cg_expr(c, n->a); emit(c, OP_UN, n->op, 0, NULL); return;
+  case 'B': {
+    int op = n->op;
+    if(op == O_AND || op == O_OR || op == O_NC){
+      cg_expr(c, n->a); int j = emit(c, op == O_AND ? OP_JAND : op == O_OR ? OP_JOR : OP_JNC, 0, 0, NULL); sk(c, -1);
+      cg_expr(c, n->b); c->c[j].a = c->n; return;
+    }
+    cg_expr(c, n->a); cg_expr(c, n->b); emit(c, OP_BIN, op, 0, NULL); sk(c, -1); return;
+  }
+  case '?': {
+    cg_expr(c, n->a); int jf = emit(c, OP_JFP, 0, 0, NULL); sk(c, -1);
+    cg_expr(c, n->b); int je = emit(c, OP_JMP, 0, 0, NULL); sk(c, -1);
+    c->c[jf].a = c->n; cg_expr(c, n->c); c->c[je].a = c->n; return;
+  }
+  case '.': cg_expr(c, n->a); emit(c, OP_MEMBER, !strcmp(n->s, "length"), 0, n->s); return;
+  case '[': cg_expr(c, n->a); cg_expr(c, n->b); emit(c, OP_INDEX, 0, 0, NULL); sk(c, -1); return;
+  default: emit(c, OP_TREE, 0, 0, n); sk(c, 1); return;   /* calls, list literals...: evaluated by the tree evaluator */
+  }
+}
+
+/* the value of Var/Set/Return, as valof() computes it; returns 0 when this form is not handled here ("Text;" needs fm()) */
+static int cg_value(Stmt *x, const char **e){
+  if(og(x, "text")) return 0;
+  const char *t = og(x, "value"); if(t){ *e = t; return 1; }
+  *e = x->a.n ? x->a.v[0] : NULL; return 1;
+}
+/* compile the value expression (or Undefined) so that it leaves exactly one value on the stack; 0 = could not */
+static int cg_val(Chunk *c, const char *e){
+  if(!e){ emit(c, OP_UND, 0, 0, NULL); sk(c, 1); return 1; }
+  Node *nd = cg_try_compile(e); if(!nd) return 0;
+  cg_expr(c, nd); return 1;
+}
+
+static void cg_list(Chunk *c, SL *l, Loop *lp);
+static void cg_fallback(Chunk *c, Stmt *x, Loop *lp){
+  int i = emit(c, OP_STMT, -1, -1, x);
+  if(lp){ lp_push(&lp->bp, &lp->nb, &lp->cb, i * 2); lp_push(&lp->cp, &lp->nc, &lp->cc, i * 2 + 1); }
+}
+static void cg_stmt(Chunk *c, Stmt *x, Loop *lp){
+  int mark = c->n, mk = c->cur;
+  const char *e;
+  switch(x->kw){
+  case K_set: case K_var: {
+    int var = x->kw == K_var;
+    if(x->bad || x->h.n < 2 || og(x, "index") || og(x, "key") || (var && (og(x, "list") || og(x, "size") || og(x, "dict")))) break;
+    if(!cg_value(x, &e)) break;
+    const char *name = x->h.v[x->h.n - 1];
+    emit(c, OP_PRE, 0, 0, x);
+    if(!var) emit(c, OP_SETCHK, 0, 0, ic_new(name, NULL));   /* Set: "Undeclared variable" is reported before the value is evaluated */
+    if(!cg_val(c, e)){ c->n = mark; c->cur = mk; break; }
+    if(var) emit(c, OP_VARD, x->h.n > 2 ? typidx(x->h.v[1]) : -1, 0, ic_new(name, NULL));
+    else emit(c, OP_SETV, 0, 0, ic_new(name, NULL));
+    sk(c, -1); return;
+  }
+  case K_if: {
+    if(x->bad || x->a.n < 1) break;
+    Node *nd = cg_try_compile(x->a.v[0]); if(!nd) break;
+    emit(c, OP_PRE, 0, 0, x); cg_expr(c, nd); int jf = emit(c, OP_JF, 0, 0, NULL); sk(c, -1);
+    cg_list(c, &x->body, lp);
+    if(x->alt.n){ int je = emit(c, OP_JMP, 0, 0, NULL); c->c[jf].a = c->n; cg_list(c, &x->alt, lp); c->c[je].a = c->n; }
+    else c->c[jf].a = c->n;
+    return;
+  }
+  case K_while: {
+    if(x->bad || x->a.n < 1) break;
+    Node *nd = cg_try_compile(x->a.v[0]); if(!nd) break;
+    Loop L = {0}; L.up = lp;
+    emit(c, OP_PRE, 0, 0, x);
+    int top = emit(c, OP_LINE, 0, 0, x); cg_expr(c, nd); int jf = emit(c, OP_JF, 0, 0, NULL); sk(c, -1);
+    cg_list(c, &x->body, &L);
+    int j = emit(c, OP_JMP, top, 0, NULL); (void)j;
+    c->c[jf].a = c->n; loop_end(c, &L, c->n, top); return;
+  }
+  case K_repeat: {
+    if(x->bad || x->a.n < 1) break;
+    Node *nd = cg_try_compile(x->a.v[0]); if(!nd) break;
+    int r = c->nreg++; Loop L = {0}; L.up = lp;
+    emit(c, OP_PRE, 0, 0, x); cg_expr(c, nd); emit(c, OP_REPINIT, r, 0, NULL); sk(c, -1);
+    int top = emit(c, OP_REPTEST, r, 0, NULL);
+    cg_list(c, &x->body, &L);
+    int cnt = emit(c, OP_REPSTEP, r, 0, NULL); emit(c, OP_JMP, top, 0, NULL);
+    c->c[top].b = c->n; loop_end(c, &L, c->n, cnt); return;
+  }
+  case K_for: {
+    if(x->bad || x->a.n < 2) break;
+    Node *n0 = cg_try_compile(x->a.v[0]), *n1 = n0 ? cg_try_compile(x->a.v[1]) : NULL, *n2 = NULL;
+    if(!n0 || !n1) break;
+    if(x->a.n > 2){ n2 = cg_try_compile(x->a.v[2]); if(!n2) break; }
+    int r = c->nreg++; Loop L = {0}; L.up = lp;
+    emit(c, OP_PRE, 0, 0, x); cg_expr(c, n0); cg_expr(c, n1);
+    if(n2) cg_expr(c, n2); else { int i = emit(c, OP_NUM, 0, 0, NULL); c->c[i].u.d = 1; sk(c, 1); }
+    emit(c, OP_FORINIT, r, 0, NULL); sk(c, -3);
+    int top = emit(c, OP_FORTEST, r, 0, NULL);
+    emit(c, OP_FORSET, r, 0, ic_new(hw_(x, 1), NULL));
+    cg_list(c, &x->body, &L);
+    int cnt = emit(c, OP_FORSTEP, r, 0, NULL); emit(c, OP_JMP, top, 0, NULL);
+    c->c[top].b = c->n; loop_end(c, &L, c->n, cnt); return;
+  }
+  case K_break: case K_continue: {
+    emit(c, OP_PRE, 0, 0, x);
+    if(!lp){ emit(c, OP_RET, x->kw == K_break ? ST_BRK : ST_CNT, 0, NULL); return; }
+    int j = emit(c, OP_JMP, -1, 0, NULL);
+    if(x->kw == K_break) lp_push(&lp->bp, &lp->nb, &lp->cb, j * 2); else lp_push(&lp->cp, &lp->nc, &lp->cc, j * 2);
+    return;
+  }
+  case K_return: {
+    if(x->bad) break;
+    if(x->q.n){ if(!cg_value(x, &e)) break; } else e = NULL;
+    emit(c, OP_PRE, 0, 0, x);
+    if(!cg_val(c, e)){ c->n = mark; c->cur = mk; break; }
+    emit(c, OP_RETV, 0, 0, NULL); sk(c, -1); return;
+  }
+  default: break;
+  }
+  cg_fallback(c, x, lp);
+}
+static void cg_list(Chunk *c, SL *l, Loop *lp){ for(int i = 0; i < l->n; i++) cg_stmt(c, l->v[i], lp); }
+static Chunk *bc_compile(SL *ns){
+  Chunk *c = calloc(1, sizeof *c); cg_list(c, ns, NULL); emit(c, OP_RET, ST_OK, 0, NULL); c->maxstk += 4; return c;
+}
+
+#define VM_PRE(xx) do { \
+    if(IRQ.any && IRQ.on) irq_deliver(); \
+    if(chk_stop()){ st = ST_STOP; goto done; } \
+    if((nthreads || gil_want) && ((++T->tick) & 127) == 0){ if(S.win.on) present_maybe(); gil_yield(); } \
+    T->cur = sc; cur = (xx); } while(0)
+
+/* "l.N: " in front of an error raised by statement x, unless an inner statement already did it (kept out of vm_run so its stack frame stays small: Log recursion nests C frames) */
+static __attribute__((noinline)) void vm_err_prefix(Stmt *x){
+  const char *e = T->err; int pref = 0;
+  if(e[0] == 'l' && e[1] == '.'){ const char *q = e + 2; while(isdigit((unsigned char)*q)) q++; pref = q > e + 2 && *q == ':'; }
+  if(!pref){ char t[1024]; snprintf(t, sizeof t, "l.%d: %s", x->n, e); strncpy(T->err, t, sizeof T->err - 1); T->err[sizeof T->err - 1] = 0; }
+}
+static int vm_run(Chunk *c, Scope *sc){
+  Val stk[c->maxstk + 1]; double regs[c->nreg * 3 + 1];
+  __asm__ volatile("" : : "r"(stk), "r"(regs) : "memory");   /* the stack is read again after a longjmp: make the compiler treat it as shared memory */
+  Val *sp = stk; volatile long spsave = 0; Stmt *volatile cur = NULL; int st = ST_OK;
+  jmp_buf jb, *old = T->jb; T->jb = &jb;
+  if(setjmp(jb)){
+    T->jb = old;
+    for(long i = 0; i < spsave; i++) vdrop(stk[i]);   /* values still on the VM stack when the error was raised */
+    if(cur) vm_err_prefix(cur);
+    longjmp(*old, 1);
+  }
+  const Ins *code = c->c; const Ins *pc = code;
+  for(;;){
+    const Ins *in = pc++;
+    switch(in->op){
+    case OP_STMT: {
+      Stmt *x = in->u.p; VM_PRE(x); spsave = 0;
+      st = one(x, sc);
+      if(st == ST_OK) break;
+      if(st == ST_BRK && in->a >= 0){ st = ST_OK; pc = code + in->a; break; }
+      if(st == ST_CNT && in->b >= 0){ st = ST_OK; pc = code + in->b; break; }
+      goto done;
+    }
+    case OP_PRE: { Stmt *x = in->u.p; VM_PRE(x); spsave = 0; break; }
+    case OP_LINE: cur = in->u.p; T->cur = sc; break;
+    case OP_NUM: sp->t = T_NUM; sp->u.n = in->u.d; sp++; break;
+    case OP_STR: *sp = Vs(in->u.p); sp++; break;
+    case OP_UND: *sp++ = Vu(); break;
+    case OP_LOAD: {
+      IC *ic = in->u.p; Dict *d; int ix; Val *p = ic_find(ic, sc, &d, &ix);
+      if(p){ *sp = vref(*p); sp++; break; }
+      if(ic->kind){ *sp++ = ic->kind == 1 ? Vb(1) : ic->kind == 2 ? Vb(0) : Vu(); break; }
+      spsave = sp - stk; *sp = eval(ic->n, sc); sp++; break;   /* t, Math, Infinity, NaN, Math members or "Undeclared variable" */
+    }
+    case OP_UN: {
+      Val v = sp[-1]; int op = in->a; Val r; spsave = sp - stk;
+      if(op == '!') r = Vb(!truthy(v));
+      else if(op == '~') r = Vn((double)i32v(~toint(v)));
+      else { if(!isnumv(v)) lerr("Invalid operand for %c", op); r = Vn(op == '-' ? -v.u.n : v.u.n); }
+      vdrop(v); sp[-1] = r; break;
+    }
+    case OP_BIN: {
+      Val *b = sp - 1, *a = sp - 2;
+      if(a->t == T_NUM && b->t == T_NUM){
+        double x = a->u.n, y = b->u.n; int h = 1;
+        switch(in->a){
+        case O_ADD: a->u.n = x + y; break; case O_SUB: a->u.n = x - y; break; case O_MUL: a->u.n = x * y; break; case O_DIV: a->u.n = x / y; break;
+        case O_LT: *a = Vb(x < y); break; case O_GT: *a = Vb(x > y); break; case O_LE: *a = Vb(x <= y); break; case O_GE: *a = Vb(x >= y); break;
+        case O_EQ: case O_SEQ: *a = Vb(x == y); break; case O_NE: case O_SNE: *a = Vb(x != y); break;
+        default: h = 0;
+        }
+        if(h){ sp--; break; }
+      }
+      spsave = sp - stk; Val r = binop(in->a, *a, *b); vdrop(*a); vdrop(*b); *a = r; sp--; break;
+    }
+    case OP_JF: { Val v = *--sp; int t = truthy(v); vdrop(v); if(!t) pc = code + in->a; break; }
+    case OP_JFP: { Val v = *--sp; int t = truthy(v); vdrop(v); if(!t) pc = code + in->a; break; }
+    case OP_JMP: pc = code + in->a; break;
+    case OP_JAND: if(!truthy(sp[-1])) pc = code + in->a; else { vdrop(sp[-1]); sp--; } break;
+    case OP_JOR: if(truthy(sp[-1])) pc = code + in->a; else { vdrop(sp[-1]); sp--; } break;
+    case OP_JNC: if(sp[-1].t != T_UND) pc = code + in->a; else { vdrop(sp[-1]); sp--; } break;
+    case OP_MEMBER: {
+      Val o = sp[-1], r = Vu(); const char *nm = in->u.p;
+      if(in->a && (o.t == T_LIST || o.t == T_STR)) r = Vn(o.t == T_LIST ? LP(o)->n : SP(o)->len);
+      else if(o.t == T_DICT){ Val *p = dget(DP(o), nm); if(p) r = vref(*p); }
+      vdrop(o); sp[-1] = r; break;
+    }
+    case OP_INDEX: {
+      Val o = sp[-2], i = sp[-1], r = Vu();
+      if(o.t == T_DICT){ char *k = jstr(i); Val *p = dget(DP(o), k); if(p) r = vref(*p); free(k); }
+      else if(o.t == T_LIST || o.t == T_STR){
+        ll ix = toint(i); int len = o.t == T_LIST ? LP(o)->n : SP(o)->len;
+        if(ix >= 0 && ix < len) r = o.t == T_LIST ? vref(LP(o)->a[ix]) : Vsn(CSTR(o) + ix, 1);
+      }
+      vdrop(o); vdrop(i); sp--; sp[-1] = r; break;
+    }
+    case OP_TREE: spsave = sp - stk; *sp = eval((Node *)in->u.p, sc); sp++; break;
+    case OP_SETCHK: { IC *ic = in->u.p; Dict *d; int ix; spsave = 0; if(!ic_find(ic, sc, &d, &ix)) lerr("Undeclared variable: %s", ic->name); break; }
+    case OP_SETV: {
+      IC *ic = in->u.p; Dict *d; int ix; spsave = sp - stk;
+      if(!ic_find(ic, sc, &d, &ix)) lerr("Undeclared variable: %s", ic->name);
+      Val nv = cv(d->ty[ix], sp[-1]); sp--; vdrop(d->v[ix]); d->v[ix] = nv; break;
+    }
+    case OP_VARD: {
+      IC *ic = in->u.p; int ty = in->a; spsave = sp - stk;
+      Val nv = cv(ty, sp[-1]); sp--;
+      int i = ic_local(ic, sc);
+      if(i >= 0){ vdrop(sc->v->v[i]); sc->v->v[i] = nv; sc->v->ty[i] = ty; }
+      else { i = dset(sc->v, ic->name, nv); sc->v->ty[i] = ty; }
+      break;
+    }
+    case OP_RET: st = in->a; goto done;
+    case OP_RETV: vdrop(T->retv); T->retv = *--sp; st = ST_RET; goto done;
+    case OP_FORINIT: {
+      double stp = tonum(sp[-1]), b = tonum(sp[-2]), a = tonum(sp[-3]);
+      vdrop(sp[-1]); vdrop(sp[-2]); vdrop(sp[-3]); sp -= 3; spsave = 0;
+      if(stp == 0) lerr("The For step cannot be 0");
+      regs[in->a * 3] = a; regs[in->a * 3 + 1] = b; regs[in->a * 3 + 2] = stp; break;
+    }
+    case OP_FORTEST: { double *r = &regs[in->a * 3]; if(!(r[2] > 0 ? r[0] < r[1] : r[0] > r[1])) pc = code + in->b; break; }
+    case OP_FORSET: {
+      IC *ic = in->u.p; double i = regs[in->a * 3]; int ix = ic_local(ic, sc);
+      if(ix >= 0){ vdrop(sc->v->v[ix]); sc->v->v[ix] = Vn(i); } else dset(sc->v, ic->name, Vn(i));
+      break;
+    }
+    case OP_FORSTEP: regs[in->a * 3] += regs[in->a * 3 + 2]; break;
+    case OP_REPINIT: { ll n = dint(tonum(sp[-1])); vdrop(sp[-1]); sp--; regs[in->a * 3] = 0; regs[in->a * 3 + 1] = (double)n; break; }
+    case OP_REPTEST: if(!(regs[in->a * 3] < regs[in->a * 3 + 1])) pc = code + in->b; break;
+    case OP_REPSTEP: regs[in->a * 3] += 1; break;
+    }
+  }
+done:
+  T->jb = old; return st;
+}
+
+static int ex_tree(SL *ns, Scope *sc){
   for(int i = 0; i < ns->n; i++){
     Stmt *x = ns->v[i];
     if(IRQ.any && IRQ.on) irq_deliver();
@@ -4376,6 +4691,12 @@ static int ex(SL *ns, Scope *sc){
     if(st) return st;
   }
   return ST_OK;
+}
+static int ex(SL *ns, Scope *sc){
+  if(!g_bc) return ex_tree(ns, sc);
+  if(!ns->n) return ST_OK;
+  if(!ns->bc) ns->bc = bc_compile(ns);
+  return vm_run(ns->bc, sc);
 }
 static int sleep_stmt(double ms){ return sleep_ms(ms, 0); }
 
@@ -4845,7 +5166,7 @@ static void usage(void){
   puts("Logl " LOGL_VERSION " - Log+/Log-/Log++/LogAll interpreter\n"
        "usage: logl [file] [--png X] [--no-wait] [--check] [--root DIR] [--show] [--ansi] [--plain]\n"
        "             [--strict] [--repl] [--lang log+|log-|log++|logall] [--hw] [--version]\n"
-       "             [--window] [--no-window] [--no-browser] [--port N]\n"
+       "             [--window] [--no-window] [--no-browser] [--port N] [--no-bytecode]\n"
        "             [--ram KB] [--allow-raw] [--allow-disk] [--allow-pins] [--allow-net] [--allow-all]\n"
        "       logl pkg list | logl pkg install NAME\n"
        "  Graphics, events and UI programs open a window in your web browser (local only).\n"
@@ -4861,7 +5182,7 @@ static void usage(void){
 }
 int main(int argc, char **argv){
   const char *file = NULL, *root = NULL, *lang = "log+"; int check = 0, strict = 0, repl_ = 0, ansi = -1;
-  S.argv0 = argv[0]; if(getenv("LOGL_NO_BROWSER")) S.nobrowser = 1;
+  S.argv0 = argv[0]; if(getenv("LOGL_NO_BROWSER")) S.nobrowser = 1; if(getenv("LOGL_NO_BYTECODE")) g_bc = 0;
   if(argc > 1 && !strcmp(argv[1], "pkg")) return pkg_cmd(argc, argv);
 #ifdef _WIN32
   SetConsoleOutputCP(CP_UTF8);
@@ -4889,6 +5210,7 @@ int main(int argc, char **argv){
     else if(!strcmp(a, "--window")) S.forcewin = 1;
     else if(!strcmp(a, "--no-window")) S.nowin = 1;
     else if(!strcmp(a, "--no-browser")) S.nobrowser = 1;
+    else if(!strcmp(a, "--no-bytecode")) g_bc = 0;   /* v2.2: use the old tree-walking interpreter (reference engine, for comparing) */
     else if(!strcmp(a, "--port") && i + 1 < argc) S.port = atoi(argv[++i]);
     else if(!strcmp(a, "-v") || !strcmp(a, "--version")){ puts("logl " LOGL_VERSION); return 0; }
     else if(!strcmp(a, "-h") || !strcmp(a, "--help")){ usage(); return 0; }
