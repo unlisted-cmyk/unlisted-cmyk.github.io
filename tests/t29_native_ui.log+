@@ -1,0 +1,31 @@
+<log+>
+Screen:Resolution("W;320;H;200")
+Screen:Clear("Color;blue")
+Screen:Rect(10,10,100,60)("Color;orange")
+Screen:Circle(200,100,40)("Color;cyan")
+Screen:Text(12,80)("Text;Hola Logl";"Color;white")
+UI:Title("Id;t1";"Text;Panel de prueba")
+UI:Button("Id;go";"Label;Pulsar")
+UI:Slider("Id;sl";"Min;0";"Max;100";"Value;30")
+UI:Check("Id;ck";"Label;Opcion")
+UI:TextBox("Id;tb";"Label;Nombre";"Value;abc")
+UI:TextArea("Id;ta";"Rows;4";"Value;linea1")
+UI:Dropdown("Id;dd";"Options;uno|dos|tres")
+UI:Progress("Id;pr";"Value;40")
+Var:a("Value;0")
+Var:b("Value;0")
+Var:c("Value;0")
+Var:d("Value;0")
+On:go
+{
+ UI:Get("Id;tb")("Into;a")
+ UI:Get("Id;ta")("Into;b")
+ UI:Get("Id;ck")("Into;c")
+ UI:Get("Id;dd")("Into;d")
+ Print("tb={a} ta={b} ck={c} dd={d}")
+}
+On:Key("Down")
+{
+ Print("key {key}")
+}
+Print("listo")

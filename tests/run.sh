@@ -24,6 +24,18 @@ run_case() {
   fi
 }
 
+# v2.2 native window, headless "test" backend: LOGL_NW_SCRIPT drives the mouse/keyboard and takes a screenshot; the case compares the program output
+# plus the checksum of the PNG (the compositor is integer-only and deterministic, so the picture must be identical on every system).
+run_native() {
+  local name="$1" file="$2" script="$3"; shift 3
+  local got shot="tests/.native_shot.png"; rm -f "$shot"
+  got="$( { LOGL_NW_SCRIPT="tests/$script" "$BIN" "tests/$file" --plain --no-browser "$@" 2>&1 </dev/null; echo "rc=$?"; [ -f "$shot" ] && echo "png=$(cksum < "$shot" | cut -d' ' -f1,2)"; } | tr -d '\r')"
+  rm -f "$shot"
+  if [ "$UPDATE" = "--update" ]; then printf '%s\n' "$got" > "tests/$name.out"; echo "updated $name"; return; fi
+  if [ "$got" = "$(cat "tests/$name.out")" ]; then echo "PASS  $name"; pass=$((pass+1))
+  else echo "FAIL  $name"; fail=$((fail+1)); diff <(printf '%s\n' "$got") "tests/$name.out" | head -8; fi
+}
+
 run_case t01_hello          t01_hello.log+
 run_case t02_loop           t02_loop.log+
 run_case t03_augassign      t03_augassign.log+
@@ -63,6 +75,8 @@ run_case t25_bc_expr        t25_bc_expr.log+
 run_case t26_bc_errors      t26_bc_errors.log+
 run_case t27_bc_calls       t27_bc_calls.log+
 RT=1 run_case t28_bc_task_yield t28_bc_task_yield.log+
+run_native t29_native_ui   t29_native_ui.log+ t29_native_ui.script
+run_native t29_native_ui_tree t29_native_ui.log+ t29_native_ui.script --no-bytecode
 # Pin virtual (no --hw) works everywhere; --hw tests only make sense where real GPIO code exists (Linux/macOS builds).
 run_case e04_pin_virtual    e04_pin_noperm.log+
 if [ "$HOST" = unix ]; then

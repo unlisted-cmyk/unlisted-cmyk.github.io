@@ -1,0 +1,17 @@
+wait 300
+click 440 91
+type Hola
+key ctrl+a
+type Nuevo
+click 100 150
+key End
+key Enter
+type dos
+click 266 90
+click 60 215
+click 60 263
+key x
+click 46 90
+wait 200
+shot tests/.native_shot.png
+close
