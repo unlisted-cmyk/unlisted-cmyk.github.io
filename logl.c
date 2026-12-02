@@ -1225,7 +1225,7 @@ enum { EV_KEY, EV_MOUSE, EV_CANVAS, EV_START, EV_UI, EV_PIN, EV_NET };
 typedef struct { int kind; char sub[16]; char id[64]; SL *body; Scope *sc; } EvH;
 typedef struct { int kind; char sub[16]; char id[64]; char key[64]; char val[256]; double mx, my; int btn, isnum; char *big; int blen; } Ev;   /* big: malloc'd payload (network data), freed after the handlers ran */
 static struct {
-  char *root_dir, *png, *path; char *argv0; int nowin, nobrowser, forcewin, port, nstdin; int nowait, show_end, autowin, ansi, hw, showfirst, tid, pid;
+  char *root_dir, *png, *path; char *argv0; int nowin, nobrowser, forcewin, winmode, nwforce, port, nstdin; int nowait, show_end, autowin, ansi, hw, showfirst, tid, pid;
   volatile int stop; volatile sig_atomic_t gotint;
   FB *fb; Scope *root; unsigned char *MEM; size_t memsz; int allowraw, allow_disk, allow_pins, allow_net, fakegpio, npinh, evthread; int pins[64];
   Val vd; char *vdpath, *stpath; double t0;
@@ -1233,7 +1233,7 @@ static struct {
   Val queues, locks;
   Task **tasks; int ntasks, ctasks;
   EvH evh[64]; int nevh, keythread;
-  struct { int on, closed, seen, port, fw, fh; double last, bye, lastp; char token[40]; unsigned char *fd; unsigned fver, uver; char snd[256]; } win;
+  struct { int on, closed, seen, native, port, fw, fh; double last, bye, lastp; char token[40]; unsigned char *fd; unsigned fver, uver; char snd[256]; } win;
   int hasfg, hasbg; Col fg, bg;
   Mod mods[64]; int nmods; struct { char *alias; Mod *m; } al[64]; int nal;
   RMap rm[16]; int nrm; volatile uint32_t *gpio; int ioperm_done;
@@ -1255,6 +1255,8 @@ static void irq_poll(void);
 static void present(void);
 static void present_maybe(void);
 static int win_ensure(void);
+static int nw_start(void);
+static const char *nw_name(void);
 static void win_sound(double f, double ms);
 static const char *esc(const char *c){ return S.ansi ? c : ""; }
 /* v2.1: gil_want counts threads waiting for the GIL, so a busy loop hands the lock over when an event is waiting (low latency) */
@@ -3720,6 +3722,14 @@ static void open_url(const char *u){
 static int win_ensure(void){
   if(S.nowin) return 0;
   if(S.win.on) return 1;
+  /* v2.2: native window (no browser). --window=native|browser|auto (default auto; LOGL_WINDOW overrides). auto = native when a backend exists, unless --no-browser is given. */
+  { const char *wm = getenv("LOGL_WINDOW"); int m = S.winmode; if(!m && wm){ m = !strcmp(wm, "native") ? 1 : !strcmp(wm, "browser") ? 2 : 0; }
+    if(m == 1) S.nwforce = 1;
+    if(m != 2 && !(m == 0 && S.nobrowser && !getenv("LOGL_NW_SCRIPT"))){
+      S.win.uver = 1; S.win.last = now();
+      if(nw_start()){ S.win.on = 1; S.win.native = 1; start_evthread(); char mm[80]; snprintf(mm, sizeof mm, "Window: native (%s)", nw_name()); out(mm); return 1; }
+      if(m == 1) out("Window: no native backend available here; using the browser");
+    } }
 #ifdef _WIN32
   { WSADATA wd; if(WSAStartup(MAKEWORD(2, 2), &wd)) lerr("Window: could not start the network layer"); }
 #endif
@@ -4270,6 +4280,992 @@ static void do_ui(Stmt *x, Scope *sc){
   scope_ref(sc);
   if(ui_isvar(ty)) dset(sc->v, id, vv); else vdrop(vv);
 }
+/*NW-BEGIN*/
+/* ================================================================ v2.2: native window (no browser)
+ * The window is drawn by the program itself: a software compositor renders the title bar, the UI widgets and the framebuffer into one 0xRRGGBB image,
+ * and a tiny "backend" only has to (1) open a window or a screen, (2) show that image, (3) report keyboard / mouse events. The same compositor and the
+ * same event logic serve every operating system; only the backends differ (X11 and Linux framebuffer + evdev here, Win32 below, "test" for the tests).
+ * Keys, mouse and UI events reach the interpreter through win_events(): exactly the same text events the browser page sends, so programs behave the same. */
+typedef struct { int t, x, y, b, mods; char key[24]; char txt[8]; } NEv;
+enum { NE_KEY, NE_CHAR, NE_MOVE, NE_DOWN, NE_UP, NE_WHEEL, NE_RESIZE, NE_CLOSE, NE_EXPOSE };   /* NE_KEY: b=1 down / 0 up. NE_MOVE: b=button mask. NE_DOWN/NE_UP: b=button (0 left). NE_WHEEL: b=+1 down / -1 up */
+enum { NM_SHIFT = 1, NM_CTRL = 2, NM_ALT = 4 };
+typedef struct NBack {
+  const char *name;
+  int (*open)(int *w, int *h, const char *title);   /* may change w/h (a screen has its own size); 0 = could not */
+  int (*poll)(NEv *e, int ms);                      /* 1 = event in *e; waits up to ms */
+  void (*blit)(const uint32_t *px, int w, int h);
+  void (*beep)(double f, double ms);
+  void (*close)(void);
+  int swcur;                                        /* no cursor of its own: the compositor draws one */
+} NBack;
+
+/* 8x16 bitmap font, Latin-1 (U+0020..U+00FF). Glyphs rasterized from GNU Unifont (SIL OFL 1.1 / GPLv2+ with font-embedding exception), https://unifoundry.com/unifont/ */
+static const unsigned char NW_FONT[224][16] = {
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x00,0x08,0x08,0x00,0x00},
+{0x00,0x00,0x22,0x22,0x22,0x22,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x12,0x12,0x12,0x7e,0x24,0x24,0x7e,0x48,0x48,0x48,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x08,0x3e,0x49,0x48,0x38,0x0e,0x09,0x49,0x3e,0x08,0x00,0x00},{0x00,0x00,0x00,0x00,0x31,0x4a,0x4a,0x34,0x08,0x08,0x16,0x29,0x29,0x46,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x1c,0x22,0x22,0x14,0x18,0x29,0x45,0x42,0x46,0x39,0x00,0x00},{0x00,0x00,0x08,0x08,0x08,0x08,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x04,0x08,0x08,0x10,0x10,0x10,0x10,0x10,0x10,0x08,0x08,0x04,0x00},{0x00,0x00,0x00,0x20,0x10,0x10,0x08,0x08,0x08,0x08,0x08,0x08,0x10,0x10,0x20,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x08,0x49,0x2a,0x1c,0x2a,0x49,0x08,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x08,0x08,0x08,0x7f,0x08,0x08,0x08,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x08,0x08,0x10},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00,0x00},{0x00,0x00,0x00,0x00,0x02,0x02,0x04,0x08,0x08,0x10,0x10,0x20,0x40,0x40,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x18,0x24,0x42,0x46,0x4a,0x52,0x62,0x42,0x24,0x18,0x00,0x00},{0x00,0x00,0x00,0x00,0x08,0x18,0x28,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x02,0x0c,0x10,0x20,0x40,0x40,0x7e,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x02,0x1c,0x02,0x02,0x42,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x04,0x0c,0x14,0x24,0x44,0x44,0x7e,0x04,0x04,0x04,0x00,0x00},{0x00,0x00,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x02,0x02,0x02,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x1c,0x20,0x40,0x40,0x7c,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x00,0x00,0x7e,0x02,0x02,0x04,0x04,0x04,0x08,0x08,0x08,0x08,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x42,0x3c,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x42,0x3e,0x02,0x02,0x02,0x04,0x38,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00,0x18,0x08,0x08,0x10,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x02,0x04,0x08,0x10,0x20,0x10,0x08,0x04,0x02,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x7e,0x00,0x00,0x00,0x7e,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x40,0x20,0x10,0x08,0x04,0x08,0x10,0x20,0x40,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x02,0x04,0x08,0x08,0x00,0x08,0x08,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x1c,0x22,0x4a,0x56,0x52,0x52,0x52,0x4e,0x20,0x1e,0x00,0x00},{0x00,0x00,0x00,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x7c,0x42,0x42,0x42,0x7c,0x42,0x42,0x42,0x42,0x7c,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x40,0x40,0x40,0x40,0x42,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x78,0x44,0x42,0x42,0x42,0x42,0x42,0x42,0x44,0x78,0x00,0x00},{0x00,0x00,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x40,0x40,0x40,0x40,0x7e,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x40,0x40,0x40,0x40,0x40,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x40,0x40,0x4e,0x42,0x42,0x46,0x3a,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x3e,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x1f,0x04,0x04,0x04,0x04,0x04,0x04,0x44,0x44,0x38,0x00,0x00},{0x00,0x00,0x00,0x00,0x42,0x44,0x48,0x50,0x60,0x60,0x50,0x48,0x44,0x42,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x40,0x40,0x40,0x40,0x40,0x40,0x40,0x40,0x40,0x7e,0x00,0x00},{0x00,0x00,0x00,0x00,0x42,0x42,0x66,0x66,0x5a,0x5a,0x42,0x42,0x42,0x42,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x42,0x62,0x62,0x52,0x52,0x4a,0x4a,0x46,0x46,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x7c,0x42,0x42,0x42,0x7c,0x40,0x40,0x40,0x40,0x40,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x5a,0x66,0x3c,0x03,0x00},
+{0x00,0x00,0x00,0x00,0x7c,0x42,0x42,0x42,0x7c,0x48,0x44,0x44,0x42,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x40,0x30,0x0c,0x02,0x42,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x7f,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x00,0x00},{0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x41,0x41,0x41,0x22,0x22,0x22,0x14,0x14,0x08,0x08,0x00,0x00},{0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x42,0x5a,0x5a,0x66,0x66,0x42,0x42,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x42,0x42,0x24,0x24,0x18,0x18,0x24,0x24,0x42,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x41,0x41,0x22,0x22,0x14,0x08,0x08,0x08,0x08,0x08,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x7e,0x02,0x02,0x04,0x08,0x10,0x20,0x40,0x40,0x7e,0x00,0x00},{0x00,0x00,0x00,0x0e,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x0e,0x00},
+{0x00,0x00,0x00,0x00,0x40,0x40,0x20,0x10,0x10,0x08,0x08,0x04,0x02,0x02,0x00,0x00},{0x00,0x00,0x00,0x70,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x70,0x00},
+{0x00,0x00,0x18,0x24,0x42,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x7f,0x00},
+{0x00,0x20,0x10,0x08,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},
+{0x00,0x00,0x00,0x40,0x40,0x40,0x5c,0x62,0x42,0x42,0x42,0x42,0x62,0x5c,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x42,0x40,0x40,0x40,0x40,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x00,0x02,0x02,0x02,0x3a,0x46,0x42,0x42,0x42,0x42,0x46,0x3a,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x7e,0x40,0x40,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x00,0x0c,0x10,0x10,0x10,0x7c,0x10,0x10,0x10,0x10,0x10,0x10,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x02,0x3a,0x44,0x44,0x44,0x38,0x20,0x3c,0x42,0x42,0x3c},
+{0x00,0x00,0x00,0x40,0x40,0x40,0x5c,0x62,0x42,0x42,0x42,0x42,0x42,0x42,0x00,0x00},{0x00,0x00,0x00,0x08,0x08,0x00,0x18,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},
+{0x00,0x00,0x00,0x04,0x04,0x00,0x0c,0x04,0x04,0x04,0x04,0x04,0x04,0x04,0x48,0x30},{0x00,0x00,0x00,0x40,0x40,0x40,0x44,0x48,0x50,0x60,0x50,0x48,0x44,0x42,0x00,0x00},
+{0x00,0x00,0x00,0x18,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x76,0x49,0x49,0x49,0x49,0x49,0x49,0x49,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x5c,0x62,0x42,0x42,0x42,0x42,0x42,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x5c,0x62,0x42,0x42,0x42,0x42,0x62,0x5c,0x40,0x40},{0x00,0x00,0x00,0x00,0x00,0x00,0x3a,0x46,0x42,0x42,0x42,0x42,0x46,0x3a,0x02,0x02},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x5c,0x62,0x42,0x40,0x40,0x40,0x40,0x40,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x42,0x40,0x30,0x0c,0x02,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x10,0x10,0x10,0x7c,0x10,0x10,0x10,0x10,0x10,0x0c,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x46,0x3a,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x24,0x24,0x24,0x18,0x18,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x41,0x49,0x49,0x49,0x49,0x49,0x49,0x36,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x42,0x42,0x24,0x18,0x18,0x24,0x42,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x26,0x1a,0x02,0x02,0x3c},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x7e,0x02,0x04,0x08,0x10,0x20,0x40,0x7e,0x00,0x00},{0x00,0x00,0x00,0x0c,0x10,0x10,0x08,0x08,0x10,0x20,0x10,0x08,0x08,0x10,0x10,0x0c},
+{0x00,0x00,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08},{0x00,0x00,0x00,0x30,0x08,0x08,0x10,0x10,0x08,0x04,0x08,0x10,0x10,0x08,0x08,0x30},
+{0x00,0x00,0x00,0x31,0x49,0x46,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x08,0x08,0x00,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x08,0x08,0x3e,0x49,0x48,0x48,0x49,0x3e,0x08,0x08,0x00,0x00},{0x00,0x00,0x00,0x00,0x0e,0x10,0x10,0x10,0x7c,0x10,0x10,0x10,0x3e,0x61,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x42,0x3c,0x24,0x42,0x42,0x24,0x3c,0x42,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x41,0x22,0x14,0x08,0x7f,0x08,0x7f,0x08,0x08,0x08,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x08,0x08,0x08,0x08,0x00,0x00,0x08,0x08,0x08,0x08,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x40,0x3c,0x42,0x42,0x3c,0x02,0x42,0x3c,0x00,0x00},
+{0x24,0x24,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x99,0xa5,0xa1,0xa1,0xa5,0x99,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x1c,0x02,0x1e,0x22,0x1e,0x00,0x3e,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x12,0x12,0x24,0x24,0x48,0x24,0x24,0x12,0x12,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x7e,0x02,0x02,0x02,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x3c,0x42,0xb9,0xa5,0xa5,0xb9,0xa9,0xa5,0x42,0x3c,0x00,0x00},{0x00,0x00,0x7e,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x18,0x24,0x24,0x18,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x08,0x08,0x08,0x7f,0x08,0x08,0x08,0x00,0x7f,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x38,0x44,0x04,0x18,0x20,0x40,0x7c,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x38,0x44,0x04,0x38,0x04,0x44,0x38,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x04,0x08,0x10,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x66,0x59,0x40,0x80},
+{0x00,0x00,0x00,0x00,0x3f,0x7a,0x7a,0x7a,0x3a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x08,0x30},{0x00,0x00,0x00,0x10,0x30,0x50,0x10,0x10,0x10,0x7c,0x00,0x00,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x1c,0x22,0x22,0x22,0x1c,0x00,0x3e,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x48,0x48,0x24,0x24,0x12,0x24,0x24,0x48,0x48,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x22,0x62,0x24,0x28,0x28,0x12,0x16,0x2a,0x4e,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x22,0x62,0x24,0x28,0x28,0x14,0x1a,0x22,0x44,0x4e,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x62,0x12,0x24,0x18,0x68,0x12,0x16,0x2a,0x4e,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x10,0x10,0x00,0x10,0x10,0x20,0x40,0x42,0x42,0x3c,0x00,0x00},
+{0x30,0x0c,0x00,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},{0x0c,0x30,0x00,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},
+{0x18,0x24,0x00,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},{0x32,0x4c,0x00,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},
+{0x24,0x24,0x00,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},{0x18,0x24,0x18,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x1f,0x28,0x48,0x48,0x7f,0x48,0x48,0x48,0x48,0x4f,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x40,0x40,0x40,0x40,0x42,0x42,0x3c,0x08,0x30},
+{0x30,0x0c,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x40,0x40,0x40,0x40,0x7e,0x00,0x00},{0x0c,0x30,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x40,0x40,0x40,0x40,0x7e,0x00,0x00},
+{0x18,0x24,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x40,0x40,0x40,0x40,0x7e,0x00,0x00},{0x24,0x24,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x40,0x40,0x40,0x40,0x7e,0x00,0x00},
+{0x18,0x06,0x00,0x00,0x3e,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},{0x0c,0x30,0x00,0x00,0x3e,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},
+{0x18,0x24,0x00,0x00,0x3e,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},{0x24,0x24,0x00,0x00,0x3e,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x78,0x44,0x42,0x42,0xf2,0x42,0x42,0x42,0x44,0x78,0x00,0x00},{0x32,0x4c,0x00,0x00,0x42,0x62,0x62,0x52,0x52,0x4a,0x4a,0x46,0x46,0x42,0x00,0x00},
+{0x30,0x0c,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x0c,0x30,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},
+{0x18,0x24,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x32,0x4c,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},
+{0x24,0x24,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x42,0x24,0x18,0x24,0x42,0x00,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x02,0x3a,0x44,0x46,0x4a,0x4a,0x52,0x52,0x62,0x22,0x5c,0x40,0x00},{0x30,0x0c,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},
+{0x0c,0x30,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x18,0x24,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},
+{0x24,0x24,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x0c,0x30,0x00,0x00,0x41,0x41,0x22,0x22,0x14,0x08,0x08,0x08,0x08,0x08,0x00,0x00},
+{0x00,0x00,0x00,0x40,0x40,0x78,0x44,0x42,0x42,0x44,0x78,0x40,0x40,0x40,0x00,0x00},{0x00,0x00,0x00,0x00,0x38,0x44,0x44,0x48,0x58,0x44,0x42,0x42,0x52,0x4c,0x00,0x00},
+{0x00,0x00,0x30,0x0c,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},{0x00,0x00,0x0c,0x30,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},
+{0x00,0x00,0x18,0x24,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},{0x00,0x00,0x32,0x4c,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},
+{0x00,0x00,0x24,0x24,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},{0x00,0x18,0x24,0x18,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x00,0x3e,0x49,0x09,0x3f,0x48,0x48,0x49,0x3e,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x42,0x40,0x40,0x40,0x40,0x42,0x3c,0x08,0x30},
+{0x00,0x00,0x30,0x0c,0x00,0x00,0x3c,0x42,0x42,0x7e,0x40,0x40,0x42,0x3c,0x00,0x00},{0x00,0x00,0x0c,0x30,0x00,0x00,0x3c,0x42,0x42,0x7e,0x40,0x40,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x18,0x24,0x00,0x00,0x3c,0x42,0x42,0x7e,0x40,0x40,0x42,0x3c,0x00,0x00},{0x00,0x00,0x24,0x24,0x00,0x00,0x3c,0x42,0x42,0x7e,0x40,0x40,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x30,0x0c,0x00,0x00,0x18,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},{0x00,0x00,0x0c,0x30,0x00,0x00,0x18,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},
+{0x00,0x00,0x18,0x24,0x00,0x00,0x18,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},{0x00,0x00,0x24,0x24,0x00,0x00,0x18,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},
+{0x00,0x00,0x32,0x0c,0x14,0x22,0x02,0x3e,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x32,0x4c,0x00,0x00,0x5c,0x62,0x42,0x42,0x42,0x42,0x42,0x42,0x00,0x00},
+{0x00,0x00,0x30,0x0c,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x0c,0x30,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x18,0x24,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x32,0x4c,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},
+{0x00,0x00,0x24,0x24,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x00,0x00,0x7e,0x00,0x00,0x18,0x00,0x00,0x00},
+{0x00,0x00,0x00,0x00,0x00,0x02,0x3c,0x46,0x4a,0x4a,0x52,0x52,0x62,0x3c,0x40,0x00},{0x00,0x00,0x30,0x0c,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x46,0x3a,0x00,0x00},
+{0x00,0x00,0x0c,0x30,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x46,0x3a,0x00,0x00},{0x00,0x00,0x18,0x24,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x46,0x3a,0x00,0x00},
+{0x00,0x00,0x24,0x24,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x46,0x3a,0x00,0x00},{0x00,0x00,0x0c,0x30,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x26,0x1a,0x02,0x02,0x3c},
+{0x00,0x00,0x00,0x40,0x40,0x40,0x5c,0x62,0x42,0x42,0x42,0x42,0x62,0x5c,0x40,0x40},{0x00,0x00,0x24,0x24,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x26,0x1a,0x02,0x02,0x3c},
+};
+
+#define NC_BG 0x10151c
+#define NC_FG 0xe6edf3
+#define NC_MUT 0x8b98a5
+#define NC_ACC 0x4ade80
+#define NC_PNL 0x18202a
+#define NC_BD 0x2a3644
+#define NC_SEL 0x2f4f7f
+static uint32_t *NP; static int NW_W, NW_H;
+static int nc_x0, nc_y0, nc_x1, nc_y1;
+static void nc_clip(int x0, int y0, int x1, int y1){ nc_x0 = x0 < 0 ? 0 : x0; nc_y0 = y0 < 0 ? 0 : y0; nc_x1 = x1 > NW_W ? NW_W : x1; nc_y1 = y1 > NW_H ? NW_H : y1; }
+static void nc_rect(int x, int y, int w, int h, uint32_t c){
+  int x1 = x + w, y1 = y + h; if(x < nc_x0) x = nc_x0; if(y < nc_y0) y = nc_y0; if(x1 > nc_x1) x1 = nc_x1; if(y1 > nc_y1) y1 = nc_y1;
+  for(int j = y; j < y1; j++){ uint32_t *r = NP + (size_t)j * NW_W; for(int i = x; i < x1; i++) r[i] = c; }
+}
+static void nc_shape(int x, int y, int w, int h, uint32_t c){ if(w < 6 || h < 6){ nc_rect(x, y, w, h, c); return; } nc_rect(x + 2, y, w - 4, h, c); nc_rect(x, y + 2, w, h - 4, c); nc_rect(x + 1, y + 1, w - 2, h - 2, c); }
+static void nc_rbox(int x, int y, int w, int h, uint32_t fill, uint32_t border){ nc_shape(x, y, w, h, border); nc_shape(x + 1, y + 1, w - 2, h - 2, fill); }
+static unsigned u8next(const char **p){
+  const unsigned char *s = (const unsigned char *)*p; unsigned c = *s++;
+  if(c >= 0x80){ int n = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0; unsigned cp = n == 3 ? c & 7 : n == 2 ? c & 15 : n == 1 ? c & 31 : c; for(int i = 0; i < n && (*s & 0xc0) == 0x80; i++) cp = (cp << 6) | (*s++ & 63); c = n ? cp : 0xfffd; }
+  *p = (const char *)s; return c;
+}
+static void nc_glyph(int x, int y, unsigned cp, uint32_t c){
+  if(cp == 0xa0 || cp == ' ') return;
+  if(cp < 0x20 || cp > 0xff || (cp >= 0x7f && cp < 0xa0)) cp = '?';
+  const unsigned char *g = NW_FONT[cp - 0x20];
+  for(int j = 0; j < 16; j++){
+    int yy = y + j; if(yy < nc_y0 || yy >= nc_y1 || !g[j]) continue; uint32_t *r = NP + (size_t)yy * NW_W;
+    for(int i = 0; i < 8; i++) if(g[j] & (0x80 >> i)){ int xx = x + i; if(xx >= nc_x0 && xx < nc_x1) r[xx] = c; }
+  }
+}
+static int nc_text(int x, int y, const char *s, uint32_t c, int bold){
+  while(*s){ unsigned cp = u8next(&s); if(cp == '\t') cp = ' '; nc_glyph(x, y, cp, c); if(bold) nc_glyph(x + 1, y, cp, c); x += 8; }
+  return x;
+}
+static int nc_tw(const char *s){ int n = 0; while(*s){ u8next(&s); n++; } return n * 8; }
+
+/* ---- widget state: mirrors UI[] (the interpreter's list) plus what only the window knows (cursor, scroll, layout) ---- */
+typedef struct {
+  char *id, *text, *val, *opts, *syn; int t; double mn, mx; int rows, cols; unsigned rev;
+  int x, y, w, h, bx, by, bw, bh, lw;       /* layout in panel coordinates (before scrolling); b* = the interactive control */
+  int cur, anc, want, sy, sx, chg, moved, rep; double dirty;
+} NWd;
+static NWd *NWL; static int NWN; static unsigned nw_uver_seen;
+static struct {
+  NBack *back; int up; unsigned char *fr; int fw, fh; unsigned fver; int frdirty;
+  int mx, my, btns, cap, capw; char fid[64], pid[64]; int hot; int panel_h, content_h, scroll; double blink; int ox, oy, sc, dw, dh;
+  char *clip; double last_shot;
+} NS;
+#define NBAR 34
+#define NPAD 10
+#define NGAP 10
+
+static NWd *nw_byid(const char *id){ for(int i = 0; i < NWN; i++) if(NWL[i].id && !strcmp(NWL[i].id, id)) return &NWL[i]; return NULL; }
+static int nw_textual(NWd *w){ return w && (w->t == UW_TEXTBOX || w->t == UW_TEXTAREA); }
+static void nw_free1(NWd *w){ free(w->id); free(w->text); free(w->val); free(w->opts); free(w->syn); }
+/* ---- text editing helpers (UTF-8 aware, lines separated by \n, tabs count as 4-column stops) ---- */
+static int ed_prev(const char *s, int p){ if(p <= 0) return 0; p--; while(p > 0 && ((unsigned char)s[p] & 0xc0) == 0x80) p--; return p; }
+static int ed_next(const char *s, int p){ if(!s[p]) return p; p++; while(s[p] && ((unsigned char)s[p] & 0xc0) == 0x80) p++; return p; }
+static int ed_ls(const char *s, int p){ while(p > 0 && s[p - 1] != '\n') p--; return p; }
+static int ed_le(const char *s, int p){ while(s[p] && s[p] != '\n') p++; return p; }
+static int ed_col(const char *s, int p){ int c = 0; for(int i = ed_ls(s, p); i < p; i = ed_next(s, i)) c = s[i] == '\t' ? (c / 4 + 1) * 4 : c + 1; return c; }
+static int ed_atcol(const char *s, int ls, int col){ int c = 0, i = ls; while(s[i] && s[i] != '\n' && c < col){ c = s[i] == '\t' ? (c / 4 + 1) * 4 : c + 1; i = ed_next(s, i); } return i; }
+static int ed_row(const char *s, int p){ int r = 0; for(int i = 0; i < p; i++) if(s[i] == '\n') r++; return r; }
+static int ed_rowstart(const char *s, int r){ int p = 0; while(r > 0 && s[p]){ if(s[p] == '\n') r--; p++; } return p; }
+static int ed_rows(const char *s){ int r = 1; for(; *s; s++) if(*s == '\n') r++; return r; }
+static int ed_chars(const char *s, int p){ int n = 0; for(int i = 0; i < p && s[i]; i = ed_next(s, i)) n++; return n; }
+
+static void nw_enc(char *o, size_t cap, const char *s){   /* percent-encode (like encodeURIComponent) text sent inside the comma/semicolon separated event string */
+  size_t n = 0; for(; *s && n + 4 < cap; s++){ unsigned char c = (unsigned char)*s; if(isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') o[n++] = (char)c; else n += (size_t)snprintf(o + n, cap - n, "%%%02X", c); }
+  o[n] = 0;
+}
+static void nw_post(const char *s){ char b[1200]; snprintf(b, sizeof b, "%s", s); win_events(b); }
+static void nw_post_key(const char *sub, const char *key){ char k[100], b[160]; nw_enc(k, sizeof k, key); snprintf(b, sizeof b, "k,%s,%s", sub, k); nw_post(b); }
+static void nw_post_ui(const char *sub, const char *id, const char *val){ char k[600], b[900]; nw_enc(k, sizeof k, val ? val : ""); snprintf(b, sizeof b, "u,%s,%s,%s", sub, id, k); nw_post(b); }
+static void nw_report_cursor(NWd *w){
+  if(w->t != UW_TEXTAREA) return; const char *s = w->val; int p = w->cur, a = w->anc; if(a < p){ int t = a; a = p; p = t; }
+  char b[160], v[100]; snprintf(v, sizeof v, "%d,%d,%d,%d", ed_row(s, w->cur) + 1, ed_chars(s + ed_ls(s, w->cur), w->cur - ed_ls(s, w->cur)) + 1, ed_chars(s, p), ed_chars(s, a));
+  nw_enc(b, sizeof b, v); char m[300]; snprintf(m, sizeof m, "u,cursor,%s,%s", w->id, b); nw_post(m);
+}
+static void nw_flush(NWd *w){ if(w->t == UW_TEXTAREA && w->chg){ w->chg = 0; w->dirty = 0; ui_put(w->id, w->val, strlen(w->val)); } }
+static void ed_rep(NWd *w, int a, int b, const char *ins, int n){
+  int len = (int)strlen(w->val); if(a < 0) a = 0; if(b > len) b = len; if(a > b){ int t = a; a = b; b = t; }
+  char *nv = xm((size_t)(len - (b - a) + n + 1)); memcpy(nv, w->val, (size_t)a); memcpy(nv + a, ins, (size_t)n); memcpy(nv + a + n, w->val + b, (size_t)(len - b + 1));
+  free(w->val); w->val = nv; w->cur = w->anc = a + n; w->want = -1; w->chg = 1; w->dirty = now();
+  if(w->t == UW_TEXTBOX){ nw_post_ui("input", w->id, w->val); w->chg = 0; }
+}
+static void nw_see(NWd *w){   /* scroll so that the caret is visible */
+  if(w->t != UW_TEXTAREA) return; const char *s = w->val; int r = ed_row(s, w->cur), c = ed_col(s, w->cur), vc = w->cols > 0 ? w->cols : (w->bw - 60) / 8;
+  if(r < w->sy) w->sy = r; if(r >= w->sy + w->rows) w->sy = r - w->rows + 1; if(w->sy < 0) w->sy = 0;
+  if(c < w->sx) w->sx = c; if(vc > 4 && c >= w->sx + vc - 1) w->sx = c - vc + 2; if(w->sx < 0) w->sx = 0;
+}
+static void nw_move(NWd *w, int p, int keepsel){ w->cur = p; if(!keepsel) w->anc = p; nw_see(w); NS.blink = now(); nw_report_cursor(w); }
+static void nw_clipset(const char *s, int n){ free(NS.clip); NS.clip = xsn(s, (size_t)n); }
+
+/* returns 1 when the key was consumed by the focused text widget */
+static int ed_key(NWd *w, const NEv *e){
+  int sh = (e->mods & NM_SHIFT) != 0, ct = (e->mods & NM_CTRL) != 0, multi = w->t == UW_TEXTAREA; const char *k = e->key; const char *s = w->val;
+  int p = w->cur, s0 = w->cur < w->anc ? w->cur : w->anc, s1 = w->cur < w->anc ? w->anc : w->cur, len = (int)strlen(s), sel = s0 != s1;
+  if(multi && ((ct && k[0] && !k[1] && strchr("sonfrSONFR", k[0])) || !strcmp(k, "F5"))){
+    nw_flush(w); char nm[24]; if(!strcmp(k, "F5")) snprintf(nm, sizeof nm, "F5"); else snprintf(nm, sizeof nm, "Ctrl+%c", toupper((unsigned char)k[0])); nw_post_key("down", nm); return 1;
+  }
+  if(ct && (k[0] == 'a' || k[0] == 'A') && !k[1]){ w->anc = 0; w->cur = len; nw_see(w); nw_report_cursor(w); return 1; }
+  if(ct && (k[0] == 'c' || k[0] == 'C') && !k[1]){ if(sel) nw_clipset(s + s0, s1 - s0); return 1; }
+  if(ct && (k[0] == 'x' || k[0] == 'X') && !k[1]){ if(sel){ nw_clipset(s + s0, s1 - s0); ed_rep(w, s0, s1, "", 0); nw_see(w); nw_report_cursor(w); } return 1; }
+  if(ct && (k[0] == 'v' || k[0] == 'V') && !k[1]){ if(NS.clip){ ed_rep(w, s0, s1, NS.clip, (int)strlen(NS.clip)); nw_see(w); nw_report_cursor(w); } return 1; }
+  if(!strcmp(k, "Backspace")){ if(sel) ed_rep(w, s0, s1, "", 0); else if(p > 0) ed_rep(w, ed_prev(s, p), p, "", 0); nw_see(w); nw_report_cursor(w); return 1; }
+  if(!strcmp(k, "Delete")){ if(sel) ed_rep(w, s0, s1, "", 0); else if(p < len) ed_rep(w, p, ed_next(s, p), "", 0); nw_see(w); nw_report_cursor(w); return 1; }
+  if(!strcmp(k, "ArrowLeft")){ nw_move(w, (sel && !sh) ? s0 : ed_prev(s, p), sh); w->want = -1; return 1; }
+  if(!strcmp(k, "ArrowRight")){ nw_move(w, (sel && !sh) ? s1 : ed_next(s, p), sh); w->want = -1; return 1; }
+  if(!strcmp(k, "Home")){ nw_move(w, (ct || !multi) ? 0 : ed_ls(s, p), sh); w->want = -1; return 1; }
+  if(!strcmp(k, "End")){ nw_move(w, (ct || !multi) ? len : ed_le(s, p), sh); w->want = -1; return 1; }
+  if(multi && (!strcmp(k, "ArrowUp") || !strcmp(k, "ArrowDown") || !strcmp(k, "PageUp") || !strcmp(k, "PageDown"))){
+    int n = k[5] == 'U' || k[4] == 'U' ? -1 : 1, steps = k[0] == 'P' ? (w->rows > 1 ? w->rows - 1 : 1) : 1, col = w->want >= 0 ? w->want : ed_col(s, p);
+    int r = ed_row(s, p) + n * steps, tot = ed_rows(s); if(r < 0){ nw_move(w, 0, sh); w->want = col; return 1; } if(r >= tot){ nw_move(w, len, sh); w->want = col; return 1; }
+    nw_move(w, ed_atcol(s, ed_rowstart(s, r), col), sh); w->want = col; return 1;
+  }
+  if(!strcmp(k, "Enter") && multi){
+    int ls = ed_ls(s, s0); char ind[80]; int ni = 0; while(ni < 70 && (s[ls + ni] == ' ' || s[ls + ni] == '\t') && ls + ni < s0){ ind[ni] = s[ls + ni]; ni++; }
+    int q = s0; while(q > ls && (s[q - 1] == ' ' || s[q - 1] == '\t')) q--;
+    char ins[100]; int n = 0; ins[n++] = '\n'; memcpy(ins + n, ind, (size_t)ni); n += ni; if(q > ls && s[q - 1] == '{'){ memcpy(ins + n, "    ", 4); n += 4; }
+    ed_rep(w, s0, s1, ins, n); nw_see(w); nw_report_cursor(w); return 1;
+  }
+  if(!strcmp(k, "Tab") && multi){
+    if(!sel && !sh){ ed_rep(w, s0, s1, "    ", 4); nw_see(w); nw_report_cursor(w); return 1; }
+    int ls = ed_ls(s, s0), le = ed_le(s, s1); Buf b = {0};
+    for(int i = ls; ; ){
+      int e2 = ed_le(s, i); const char *lp = s + i; int ll = e2 - i;
+      if(sh){ int d = 0; if(ll && lp[0] == '\t') d = 1; else while(d < 4 && d < ll && lp[d] == ' ') d++; bcat(&b, lp + d, ll - d); }
+      else { bcat(&b, "    ", 4); bcat(&b, lp, ll); }
+      if(e2 >= le) break; bcat(&b, "\n", 1); i = e2 + 1;
+    }
+    int nl = b.n; char *tmp = xsn(b.s, (size_t)nl); free(b.s); ed_rep(w, ls, le, tmp, nl); free(tmp); w->anc = ls; w->cur = ls + nl; nw_see(w); nw_report_cursor(w); return 1;
+  }
+  return 0;
+}
+static void ed_char(NWd *w, const char *txt){
+  int s0 = w->cur < w->anc ? w->cur : w->anc, s1 = w->cur < w->anc ? w->anc : w->cur; if(w->t == UW_TEXTBOX && (txt[0] == '\n' || txt[0] == '\r')) return;
+  ed_rep(w, s0, s1, txt, (int)strlen(txt)); nw_see(w); nw_report_cursor(w);
+}
+
+/* ---- syntax colors for TextArea (same rules as the page: comment, string, <header>, first word of the line, number, braces) ---- */
+static void syn_line(const char *s, int n, unsigned char *col){
+  int i = 0; memset(col, 0, (size_t)n + 1);
+  while(i < n){
+    if(s[i] == '/' && i + 1 < n && s[i + 1] == '/'){ memset(col + i, 1, (size_t)(n - i)); break; }
+    if(s[i] == '"'){ int j = i + 1; while(j < n && s[j] != '"'){ if(s[j] == '\\' && j + 1 < n) j++; j++; } if(j < n) j++; memset(col + i, 2, (size_t)(j - i)); i = j; continue; }
+    if(i == 0){
+      int j = 0; while(j < n && isspace((unsigned char)s[j])) j++;
+      if(j < n && s[j] == '<'){ int k = j + 1; while(k < n && s[k] != '>') k++; if(k < n){ memset(col, 3, (size_t)(k + 1)); i = k + 1; continue; } }
+      int q = j; if(q < n && s[q] == '#'){ int z = q + 1; if(z + 1 < n && s[z] == '+' && s[z + 1] == '+') z += 2; else if(z < n && (s[z] == '+' || s[z] == '-')) z++; if(z <= n){ while(z < n && isspace((unsigned char)s[z])) z++; q = z; } }
+      if(q < n && (isalpha((unsigned char)s[q]) || s[q] == '_')){ while(q < n && (isalnum((unsigned char)s[q]) || s[q] == '_' || s[q] == ':')) q++; memset(col, 4, (size_t)q); i = q; continue; }
+    }
+    if(isdigit((unsigned char)s[i]) && (i == 0 || !(isalnum((unsigned char)s[i - 1]) || s[i - 1] == '_'))){
+      int j = i; while(j < n && isdigit((unsigned char)s[j])) j++; int e = j;
+      if(j + 1 < n && s[j] == '.' && isdigit((unsigned char)s[j + 1])){ int k = j + 1; while(k < n && isdigit((unsigned char)s[k])) k++; if(k >= n || !(isalnum((unsigned char)s[k]) || s[k] == '_')) e = k; }
+      if(e >= n || !(isalnum((unsigned char)s[e]) || s[e] == '_')){ memset(col + i, 5, (size_t)(e - i)); i = e; continue; }
+    }
+    if(strchr("{}()", s[i]) && s[i]){ col[i] = 6; }
+    i++;
+  }
+}
+static uint32_t nw_tokcol(int k){ static const uint32_t c[] = {NC_FG, 0x6a9955, 0xd19a66, 0xc678dd, 0x4ade80, 0x56b6c2, NC_MUT}; return c[k]; }
+
+/* ---- sync with the interpreter's UI list (kept by id so that cursor / scroll survive a UI:Set) ---- */
+static void nw_goto(NWd *w, int line){
+  const char *s = w->val; int tot = ed_rows(s); if(line > tot) line = tot; if(line < 1) line = 1;
+  int a = ed_rowstart(s, line - 1); w->anc = a; w->cur = ed_le(s, a); w->sy = line - 1 - w->rows / 2; if(w->sy < 0) w->sy = 0; nw_see(w); w->rep = 1;
+}
+static int nw_sync(void){
+  int changed = 0; pthread_mutex_lock(&WM);
+  if(nw_uver_seen != S.win.uver){
+    nw_uver_seen = S.win.uver; changed = 1; NWd *old = NWL; int on = NWN; NWL = calloc((size_t)UI.n + 1, sizeof(NWd)); NWN = UI.n;
+    for(int i = 0; i < UI.n; i++){
+      UW *w = &UI.w[i]; NWd *d = &NWL[i], *o = NULL;
+      for(int j = 0; j < on; j++) if(old[j].id && !old[j].moved && !strcmp(old[j].id, w->id) && old[j].t == w->type){ o = &old[j]; break; }
+      int fresh = !o || o->rev != w->rev;
+      if(o){ *d = *o; o->moved = 1; } else { d->id = xs(w->id); d->t = w->type; d->want = -1; }
+      d->mn = w->mn; d->mx = w->mx; d->rows = w->rows; d->cols = w->cols;
+      if(fresh){
+        free(d->text); free(d->val); free(d->opts); free(d->syn);
+        d->text = xs(w->text ? w->text : ""); d->val = xs(w->val ? w->val : ""); d->opts = xs(w->opts ? w->opts : ""); d->syn = xs(w->syn ? w->syn : ""); d->rev = w->rev;
+        int l = (int)strlen(d->val); if(d->cur > l) d->cur = l; if(d->anc > l) d->anc = l; d->chg = 0;
+        if(d->t == UW_TEXTAREA && w->go > 0) nw_goto(d, w->go);
+      }
+    }
+    for(int j = 0; j < on; j++) if(!old[j].moved) nw_free1(&old[j]);
+    free(old);
+  }
+  pthread_mutex_unlock(&WM);
+  for(int i = 0; i < NWN; i++) if(NWL[i].rep){ NWL[i].rep = 0; nw_report_cursor(&NWL[i]); }   /* outside the lock: it posts events */
+  return changed;
+}
+
+/* ---- layout (panel coordinates; the panel starts under the title bar) ---- */
+static int nw_nopts(const char *o){ int n = 0; if(*o){ n = 1; for(; *o; o++) if(*o == '|') n++; } return n; }
+static const char *nw_opt(const char *o, int i, char *buf, int cap){ const char *b = o; int k = 0; for(const char *q = o; ; q++) if(*q == '|' || !*q){ if(k == i){ int n = (int)(q - b); if(n >= cap) n = cap - 1; memcpy(buf, b, (size_t)n); buf[n] = 0; return buf; } k++; b = q + 1; if(!*q) break; } buf[0] = 0; return buf; }
+static int nw_optw(const char *o){ int m = 0; char b[128]; for(int i = 0, n = nw_nopts(o); i < n; i++){ int w = nc_tw(nw_opt(o, i, b, sizeof b)); if(w > m) m = w; } return m; }
+static void nw_measure(NWd *d, int W, int *fullrow){
+  *fullrow = 0; int lw = d->text && *d->text ? nc_tw(d->text) : 0; d->lw = lw; int lg = lw ? 8 : 0;
+  switch(d->t){
+  case UW_BUTTON: d->w = lw + 24; d->h = 28; d->bx = 0; d->by = 0; d->bw = d->w; d->bh = d->h; break;
+  case UW_LABEL: d->w = lw; d->h = 16; d->bw = d->bh = 0; break;
+  case UW_TITLE: d->w = W - 2 * NPAD; d->h = 22; *fullrow = 1; d->bw = d->bh = 0; break;
+  case UW_SEP: d->w = W - 2 * NPAD; d->h = 1; *fullrow = 1; d->bw = d->bh = 0; break;
+  case UW_BREAK: d->w = 0; d->h = 0; *fullrow = 2; d->bw = d->bh = 0; break;
+  case UW_SLIDER: d->bx = lw + lg; d->bw = 150; d->bh = 20; d->by = 0; d->w = d->bx + d->bw; d->h = 24; break;
+  case UW_CHECK: d->bx = 0; d->bw = 16; d->bh = 16; d->by = 4; d->w = 16 + lg + lw; d->h = 24; break;
+  case UW_TEXTBOX: d->bx = lw + lg; d->bw = 200; d->bh = 28; d->by = 0; d->w = d->bx + d->bw; d->h = 28; break;
+  case UW_DROPDOWN: { int cw = nw_optw(d->opts) + 40; if(cw < 110) cw = 110; d->bx = lw + lg; d->bw = cw; d->bh = 28; d->by = 0; d->w = d->bx + cw; d->h = 28; break; }
+  case UW_LIST: { int cw = nw_optw(d->opts) + 28; if(cw < 160) cw = 160; int r = d->rows > 1 ? d->rows : 8; d->bx = lw + lg; d->bw = cw; d->bh = r * 16 + 8; d->by = 0; d->w = d->bx + cw; d->h = d->bh; break; }
+  case UW_PROGRESS: d->bx = lw + lg; d->bw = 170; d->bh = 14; d->by = 5; d->w = d->bx + d->bw; d->h = 24; break;
+  case UW_TEXTAREA: {
+    int cap = lw ? 20 : 0, r = d->rows > 2 ? d->rows : 16; d->rows = r; *fullrow = 1;
+    d->w = d->cols > 0 ? (d->cols + 6) * 8 + 8 : W - 2 * NPAD; if(d->w > W - 2 * NPAD) d->w = W - 2 * NPAD; if(d->w < 120) d->w = 120;
+    d->bx = 0; d->by = cap; d->bw = d->w; d->bh = r * 16 + 12; d->h = cap + d->bh; break;
+  }
+  }
+}
+static void nw_flushrow(int rs, int upto, int *y, int *rowh){
+  for(int q = rs; q < upto; q++) NWL[q].y = *y + (NWL[q].t == UW_LIST ? 0 : (*rowh - NWL[q].h) / 2);
+  *y += *rowh + NGAP; *rowh = 0;
+}
+static void nw_layout(int W){
+  int x = NPAD, y = NPAD, rowh = 0, rs = 0;
+  for(int i = 0; i < NWN; i++){
+    NWd *d = &NWL[i]; int full; nw_measure(d, W, &full);
+    if(full){                                        /* Title, Separator, TextArea (own row) and Break (ends the row) */
+      if(i > rs){ nw_flushrow(rs, i, &y, &rowh); }
+      x = NPAD; rs = i + 1; d->x = NPAD; d->y = y; if(full == 1) y += d->h + NGAP; continue;
+    }
+    if(x > NPAD && x + d->w > W - NPAD){ nw_flushrow(rs, i, &y, &rowh); x = NPAD; rs = i; }
+    d->x = x; x += d->w + NGAP; if(d->h > rowh) rowh = d->h;
+  }
+  if(rs < NWN) nw_flushrow(rs, NWN, &y, &rowh);
+  NS.content_h = NWN ? y - NGAP + NPAD : 0;
+}
+
+/* ---- drawing ---- */
+static void nw_draw_edit(NWd *d, int ox, int oy, int focused){
+  const char *s = d->val; int bx = ox + d->bx, by = oy + d->by, bw = d->bw, bh = d->bh; int syn = d->syn && d->syn[0];
+  nc_rbox(bx, by, bw, bh, NC_PNL, focused ? NC_ACC : NC_BD);
+  int nl = ed_rows(s), gd = 3; for(int t = nl; t >= 1000; t /= 10) gd++; int gw = gd * 8 + 16;
+  nc_rect(bx + 1, by + 1, gw, bh - 2, 0x1d2630);
+  nc_clip(bx + 1, by + 1, bx + bw - 1, by + bh - 1);
+  int tx = bx + gw + 6, ty = by + 6; int s0 = d->cur < d->anc ? d->cur : d->anc, s1 = d->cur < d->anc ? d->anc : d->cur;
+  int p = ed_rowstart(s, d->sy);
+  for(int r = 0; r < d->rows + 1 && d->sy + r < nl; r++){
+    int ly = ty + r * 16, le = ed_le(s, p); char num[16]; snprintf(num, sizeof num, "%d", d->sy + r + 1);
+    nc_clip(bx + 1, by + 1, bx + bw - 1, by + bh - 1); nc_text(bx + gw - 8 - nc_tw(num), ly, num, NC_MUT, 0);
+    nc_clip(bx + gw + 1, by + 1, bx + bw - 1, by + bh - 1);
+    unsigned char colb[1024]; int ll = le - p; if(syn && ll < 1000) syn_line(s + p, ll, colb); else memset(colb, 0, sizeof colb);
+    int c = 0, i = p;
+    for(;;){
+      int px = tx + (c - d->sx) * 8;
+      if(i >= le){ if(s0 != s1 && le >= s0 && le < s1) nc_rect(px, ly, 8, 16, NC_SEL); break; }
+      int sel = i >= s0 && i < s1;
+      if(s[i] == '\t'){ int c2 = (c / 4 + 1) * 4; if(sel) nc_rect(px, ly, (c2 - c) * 8, 16, NC_SEL); c = c2; i++; continue; }
+      if(sel) nc_rect(px, ly, 8, 16, NC_SEL);
+      const char *q = s + i; unsigned cp = u8next(&q); int k = (syn && ll < 1000) ? colb[i - p] : 0; uint32_t cc = nw_tokcol(k);
+      nc_glyph(px, ly, cp, cc); if(k == 4) nc_glyph(px + 1, ly, cp, cc);
+      c++; i = (int)(q - s);
+    }
+    p = le + (s[le] ? 1 : 0);
+  }
+  if(focused && ((int)((now() - NS.blink) * 2) & 1) == 0){
+    int r = ed_row(s, d->cur) - d->sy, c = ed_col(s, d->cur) - d->sx;
+    if(r >= 0 && r < d->rows + 1) nc_rect(tx + c * 8, ty + r * 16, 2, 16, NC_FG);
+  }
+  nc_clip(0, 0, NW_W, NW_H);
+}
+static void nw_draw_widget(NWd *d, int ox, int oy, int hot, int focused, int popup){
+  int x = ox + d->x, y = oy + d->y; int ty = y + (d->h - 16) / 2; const char *lab = d->text ? d->text : "";
+  switch(d->t){
+  case UW_LABEL: nc_text(x, y, lab, NC_FG, 0); break;
+  case UW_TITLE: nc_text(x, y + 3, lab, NC_FG, 1); break;
+  case UW_SEP: nc_rect(x, y, d->w, 1, NC_BD); break;
+  case UW_BUTTON: nc_rbox(x, y, d->w, d->h, NC_PNL, hot ? NC_ACC : NC_BD); nc_text(x + 12, y + 6, lab, NC_FG, 0); break;
+  case UW_SLIDER: {
+    nc_text(x, ty, lab, NC_FG, 0); double v = atof(d->val), r = d->mx > d->mn ? (v - d->mn) / (d->mx - d->mn) : 0; if(r < 0) r = 0; if(r > 1) r = 1;
+    int tx = x + d->bx, tw = d->bw - 12; nc_rect(tx + 6, y + 10, tw, 4, NC_BD); nc_rect(tx + 6, y + 10, (int)(tw * r), 4, NC_ACC);
+    nc_rbox(tx + (int)(tw * r), y + 4, 12, 16, hot ? NC_FG : NC_MUT, NC_BD); break;
+  }
+  case UW_CHECK: {
+    nc_rbox(x, y + 4, 16, 16, NC_PNL, focused || hot ? NC_ACC : NC_BD);
+    if(d->val && d->val[0] == '1'){ nc_rect(x + 4, y + 8, 8, 8, NC_ACC); }
+    nc_text(x + 24, ty, lab, NC_FG, 0); break;
+  }
+  case UW_TEXTBOX: {
+    nc_text(x, ty, lab, NC_FG, 0); int bx = x + d->bx; nc_rbox(bx, y, d->bw, d->bh, NC_PNL, focused ? NC_ACC : NC_BD);
+    nc_clip(bx + 4, y + 2, bx + d->bw - 4, y + d->bh - 2); const char *s = d->val; int vis = (d->bw - 16) / 8, ccol = ed_chars(s, d->cur); int off = ccol > vis - 1 ? ccol - (vis - 1) : 0;
+    int s0 = d->cur < d->anc ? d->cur : d->anc, s1 = d->cur < d->anc ? d->anc : d->cur;
+    int px = bx + 8, i = 0, k = 0; while(1){ if(k >= off){ if(i >= s0 && i < s1) nc_rect(px, y + 6, 8, 16, NC_SEL); } if(!s[i]) break; const char *q = s + i; unsigned cp = u8next(&q); if(k >= off){ nc_glyph(px, y + 6, cp, NC_FG); px += 8; } i = (int)(q - s); k++; }
+    if(focused && ((int)((now() - NS.blink) * 2) & 1) == 0) nc_rect(bx + 8 + (ccol - off) * 8, y + 6, 2, 16, NC_FG);
+    nc_clip(0, 0, NW_W, NW_H); break;
+  }
+  case UW_DROPDOWN: {
+    nc_text(x, ty, lab, NC_FG, 0); int bx = x + d->bx; nc_rbox(bx, y, d->bw, d->bh, NC_PNL, focused || popup || hot ? NC_ACC : NC_BD);
+    nc_clip(bx + 4, y + 2, bx + d->bw - 24, y + d->bh - 2); nc_text(bx + 8, y + 6, d->val, NC_FG, 0); nc_clip(0, 0, NW_W, NW_H);
+    int ax = bx + d->bw - 18, ay = y + 12; for(int r = 0; r < 4; r++) nc_rect(ax + r, ay + r, 9 - 2 * r, 1, NC_MUT); break;
+  }
+  case UW_LIST: {
+    nc_text(x, y, lab, NC_FG, 0); int bx = x + d->bx; nc_rbox(bx, y, d->bw, d->bh, NC_PNL, focused ? NC_ACC : NC_BD);
+    int n = nw_nopts(d->opts), r = d->rows > 1 ? d->rows : 8; char b[128]; nc_clip(bx + 1, y + 1, bx + d->bw - 1, y + d->bh - 1);
+    for(int i = 0; i < r && d->sy + i < n; i++){ nw_opt(d->opts, d->sy + i, b, sizeof b); int sel = !strcmp(b, d->val); if(sel) nc_rect(bx + 2, y + 4 + i * 16, d->bw - 4, 16, NC_SEL); nc_text(bx + 8, y + 4 + i * 16, b, NC_FG, 0); }
+    nc_clip(0, 0, NW_W, NW_H); break;
+  }
+  case UW_PROGRESS: {
+    nc_text(x, ty, lab, NC_FG, 0); int bx = x + d->bx; nc_rbox(bx, y + 5, d->bw, 14, NC_PNL, NC_BD);
+    double v = atof(d->val), r = d->mx > d->mn ? (v - d->mn) / (d->mx - d->mn) : 0; if(r < 0) r = 0; if(r > 1) r = 1; if(r > 0) nc_rect(bx + 2, y + 7, (int)((d->bw - 4) * r), 10, NC_ACC); break;
+  }
+  case UW_TEXTAREA: {
+    if(lab[0]) nc_text(x, y, lab, NC_MUT, 1);
+    nw_draw_edit(d, x, y, focused); break;
+  }
+  }
+}
+static void nw_stage(int *sx, int *sy, int *sw, int *sh){ int top = NBAR + NS.panel_h; *sx = 0; *sy = top; *sw = NW_W; *sh = NW_H - top; }
+static void nw_paint(void){
+  nc_clip(0, 0, NW_W, NW_H); nc_rect(0, 0, NW_W, NW_H, NC_BG);
+  nc_rect(0, 0, NW_W, NBAR, NC_PNL); nc_rect(0, NBAR - 1, NW_W, 1, NC_BD); nc_text(12, 9, "Logl", NC_FG, 1);
+  int bw = nc_tw("START") + 24; nc_rbox(NW_W - bw - 10, 4, bw, 26, NC_ACC, NC_ACC); nc_text(NW_W - bw - 10 + 12, 9, "START", 0x101820, 1);
+  int fh = NS.fh; (void)fh;
+  nw_layout(NW_W); int avail = (NW_H - NBAR) * 72 / 100; NS.panel_h = NS.content_h > avail ? avail : NS.content_h; if(NS.panel_h < 0) NS.panel_h = 0;
+  if(NS.scroll > NS.content_h - NS.panel_h) NS.scroll = NS.content_h - NS.panel_h; if(NS.scroll < 0) NS.scroll = 0;
+  if(NS.panel_h > 0){
+    nc_clip(0, NBAR, NW_W, NBAR + NS.panel_h); int ox = 0, oy = NBAR - NS.scroll;
+    for(int i = 0; i < NWN; i++){ NWd *d = &NWL[i]; if(d->y + d->h < NS.scroll - 20 || d->y > NS.scroll + NS.panel_h + 20) continue; nw_draw_widget(d, ox, oy, i == NS.hot, !strcmp(d->id, NS.fid), !strcmp(d->id, NS.pid)); }
+    nc_clip(0, 0, NW_W, NW_H); nc_rect(0, NBAR + NS.panel_h - 1, NW_W, 1, NC_BD);
+  }
+  int sx, sy, sw, sh; nw_stage(&sx, &sy, &sw, &sh);
+  NS.sc = 0; NS.dw = NS.dh = 0;
+  if(NS.fr && NS.fw > 0 && NS.fh > 0 && sw > 0 && sh > 0){
+    double s = (double)sw / NS.fw; if((double)sh / NS.fh < s) s = (double)sh / NS.fh; if(s >= 1) s = floor(s);
+    int dw = (int)(NS.fw * s), dh = (int)(NS.fh * s); if(dw < 1) dw = 1; if(dh < 1) dh = 1;
+    int ox = sx + (sw - dw) / 2, oy = sy + (sh - dh) / 2; NS.ox = ox; NS.oy = oy; NS.dw = dw; NS.dh = dh; NS.sc = 1;
+    nc_clip(sx, sy, sx + sw, sy + sh);
+    for(int j = 0; j < dh; j++){
+      int yy = oy + j; if(yy < nc_y0 || yy >= nc_y1) continue; const unsigned char *src = NS.fr + (size_t)(j * NS.fh / dh) * NS.fw * 3; uint32_t *dst = NP + (size_t)yy * NW_W;
+      for(int i = 0; i < dw; i++){ int xx = ox + i; if(xx < nc_x0 || xx >= nc_x1) continue; const unsigned char *p = src + (size_t)(i * NS.fw / dw) * 3; dst[xx] = ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2]; }
+    }
+    nc_clip(0, 0, NW_W, NW_H);
+  }
+  NWd *pw = NS.pid[0] ? nw_byid(NS.pid) : NULL;     /* open dropdown: drawn last, over everything */
+  if(pw && pw->t == UW_DROPDOWN){
+    int n = nw_nopts(pw->opts), vis = n > 12 ? 12 : n, px = pw->x + pw->bx, py = NBAR - NS.scroll + pw->y + pw->bh; char b[128];
+    nc_rbox(px, py, pw->bw, vis * 20 + 8, NC_PNL, NC_ACC);
+    for(int i = 0; i < vis; i++){ nw_opt(pw->opts, pw->sy + i, b, sizeof b); int sel = !strcmp(b, pw->val); if(sel) nc_rect(px + 2, py + 4 + i * 20, pw->bw - 4, 20, NC_SEL); nc_text(px + 8, py + 6 + i * 20, b, NC_FG, 0); }
+  }
+  if(NS.back && NS.back->swcur){ int x = NS.mx, y = NS.my; for(int r = 0; r < 14; r++) nc_rect(x, y + r, r / 2 + 1 > 8 ? 8 : r / 2 + 1, 1, 0xffffff); nc_rect(x, y, 1, 14, 0x000000); }
+}
+
+/* ---- input ---- */
+static int nw_panel_at(int x, int y, int *idx){   /* widget under (x,y) window coords, if the point is in the panel */
+  *idx = -1; if(NS.panel_h <= 0 || y < NBAR || y >= NBAR + NS.panel_h) return 0;
+  int py = y - NBAR + NS.scroll;
+  for(int i = NWN - 1; i >= 0; i--){ NWd *d = &NWL[i]; if(d->t == UW_LABEL || d->t == UW_TITLE || d->t == UW_SEP || d->t == UW_BREAK) continue;
+    if(x >= d->x + d->bx && x < d->x + d->bx + d->bw && py >= d->y + d->by && py < d->y + d->by + d->bh && d->bw > 0){ *idx = i; return 1; } }
+  return 1;
+}
+static int nw_in_canvas(int x, int y, int *fx, int *fy){
+  if(!NS.sc || NS.dw <= 0) return 0; int cx = x - NS.ox, cy = y - NS.oy; *fx = cx * NS.fw / NS.dw; *fy = cy * NS.fh / NS.dh;
+  return cx >= 0 && cy >= 0 && cx < NS.dw && cy < NS.dh;
+}
+static int nw_fdiv(int a, int b){ return a >= 0 ? a / b : -((-a + b - 1) / b); }
+static void nw_canvas_ev(const char *sub, int x, int y, int b){
+  int dw = NS.dw ? NS.dw : 1, dh = NS.dh ? NS.dh : 1; char m[100];
+  snprintf(m, sizeof m, "c,%s,%d,%d,%d", sub, nw_fdiv((x - NS.ox) * NS.fw, dw), nw_fdiv((y - NS.oy) * NS.fh, dh), b); nw_post(m);
+}
+static void nw_set_focus(NWd *d){ NWd *old = NS.fid[0] ? nw_byid(NS.fid) : NULL; if(old && old != d) nw_flush(old); NS.fid[0] = 0; if(d) snprintf(NS.fid, sizeof NS.fid, "%s", d->id); NS.blink = now(); }
+static void nw_text_click(NWd *d, int x, int y, int drag){
+  int wx = x, wy = y - NBAR + NS.scroll; const char *s = d->val; int p;
+  if(d->t == UW_TEXTBOX){ int vis = (d->bw - 16) / 8, off = ed_chars(s, d->cur) > vis - 1 ? ed_chars(s, d->cur) - (vis - 1) : 0, col = (wx - (d->x + d->bx + 8) + 4) / 8 + off; if(col < 0) col = 0; p = 0; for(int k = 0; k < col && s[p]; k++) p = ed_next(s, p); }
+  else { int nl = ed_rows(s), gd = 3; for(int t = nl; t >= 1000; t /= 10) gd++; int tx = d->x + d->bx + gd * 8 + 16 + 6; int r = d->sy + (wy - (d->y + d->by + 6)) / 16; if(wy - (d->y + d->by + 6) < 0) r = d->sy - 1; if(r < 0) r = 0; if(r >= nl) r = nl - 1; int col = (wx - tx + 4) / 8 + d->sx; if(col < 0) col = 0; p = ed_atcol(s, ed_rowstart(s, r), col); }
+  d->cur = p; if(!drag) d->anc = p; d->want = -1; nw_see(d); NS.blink = now(); nw_report_cursor(d);
+}
+static void nw_set_value(NWd *d, const char *v){ free(d->val); d->val = xs(v); pthread_mutex_lock(&WM); UW *w = ui_find(d->id); if(w){ free(w->val); w->val = xs(v); } pthread_mutex_unlock(&WM); nw_post_ui("input", d->id, v); }
+static void nw_slider_to(NWd *d, int x){ int tw = d->bw - 12; double r = (double)(x - (d->x + d->bx + 6)) / (tw > 0 ? tw : 1); if(r < 0) r = 0; if(r > 1) r = 1; double v = floor(d->mn + r * (d->mx - d->mn) + 0.5); char b[40]; snprintf(b, sizeof b, "%.0f", v); if(strcmp(b, d->val)) nw_set_value(d, b); }
+static void nw_mouse(const NEv *e){
+  int x = e->x, y = e->y, idx = -1; NS.mx = x; NS.my = y;
+  if(e->t == NE_MOVE){
+    NS.btns = e->b;
+    if(NS.cap == 1){ nw_canvas_ev("move", x, y, e->b); return; }
+    if(NS.cap == 2){ NWd *d = nw_byid(NS.fid); if(d) nw_slider_to(d, x); return; }
+    if(NS.cap == 3){ NWd *d = nw_byid(NS.fid); if(d) nw_text_click(d, x, y, 1); return; }
+    int old = NS.hot; nw_panel_at(x, y, &idx); NS.hot = idx; (void)old;
+    int fx, fy; if(nw_in_canvas(x, y, &fx, &fy)) nw_canvas_ev("move", x, y, e->b);
+    return;
+  }
+  if(e->t == NE_UP){ if(NS.cap == 1) nw_canvas_ev("up", x, y, e->b); NS.cap = 0; return; }
+  if(e->t == NE_WHEEL){
+    int in = nw_panel_at(x, y, &idx);
+    if(in && idx >= 0 && (NWL[idx].t == UW_TEXTAREA || NWL[idx].t == UW_LIST)){ NWd *d = &NWL[idx]; int tot = d->t == UW_TEXTAREA ? ed_rows(d->val) : nw_nopts(d->opts); d->sy += e->b * 3; if(d->sy > tot - 1) d->sy = tot - 1; if(d->sy < 0) d->sy = 0; }
+    else if(in) NS.scroll += e->b * 40; return;
+  }
+  if(e->t != NE_DOWN) return;
+  if(e->b != 0) { int fx, fy; if(nw_in_canvas(x, y, &fx, &fy)){ nw_canvas_ev("down", x, y, e->b); NS.cap = 1; } return; }
+  /* popup of an open dropdown takes the click first */
+  if(NS.pid[0]){
+    NWd *pw = nw_byid(NS.pid); int px = pw ? pw->x + pw->bx : 0, py = pw ? NBAR - NS.scroll + pw->y + pw->bh : 0;
+    if(pw){ int n = nw_nopts(pw->opts), vis = n > 12 ? 12 : n; if(x >= px && x < px + pw->bw && y >= py && y < py + vis * 20 + 8){ int i = (y - py - 4) / 20; if(i >= 0 && i < vis){ char b[128]; nw_opt(pw->opts, pw->sy + i, b, sizeof b); nw_set_value(pw, b); } } }
+    NS.pid[0] = 0; return;
+  }
+  int bw = nc_tw("START") + 24;
+  if(y < NBAR){ if(x >= NW_W - bw - 10 && x < NW_W - 10 && y >= 4 && y < 30) nw_post("s,press"); nw_set_focus(NULL); return; }
+  if(nw_panel_at(x, y, &idx)){
+    if(idx < 0){ nw_set_focus(NULL); return; }
+    NWd *d = &NWL[idx];
+    switch(d->t){
+    case UW_BUTTON: nw_set_focus(NULL); { char b[200]; snprintf(b, sizeof b, "u,press,%s,", d->id); nw_post(b); } break;
+    case UW_SLIDER: nw_set_focus(d); NS.cap = 2; nw_slider_to(d, x); break;
+    case UW_CHECK: nw_set_focus(d); nw_set_value(d, d->val && d->val[0] == '1' ? "0" : "1"); break;
+    case UW_TEXTBOX: case UW_TEXTAREA: nw_set_focus(d); nw_text_click(d, x, y, 0); NS.cap = 3; break;
+    case UW_DROPDOWN: nw_set_focus(d); snprintf(NS.pid, sizeof NS.pid, "%s", d->id); { int n = nw_nopts(d->opts); (void)n; } break;
+    case UW_LIST: { nw_set_focus(d); int i = d->sy + (y - NBAR + NS.scroll - d->y - 4) / 16; if(i >= 0 && i < nw_nopts(d->opts)){ char b[128]; nw_opt(d->opts, i, b, sizeof b); if(strcmp(b, d->val)) nw_set_value(d, b); } break; }
+    default: nw_set_focus(NULL); break;
+    }
+    return;
+  }
+  int fx, fy; nw_set_focus(NULL);
+  if(nw_in_canvas(x, y, &fx, &fy)){ nw_canvas_ev("down", x, y, e->b); NS.cap = 1; }
+}
+static void nw_key(const NEv *e){
+  NWd *f = NS.fid[0] ? nw_byid(NS.fid) : NULL;
+  if(NS.pid[0]){ if(e->b && !strcmp(e->key, "Escape")) NS.pid[0] = 0; return; }
+  if(nw_textual(f)){
+    if(!e->b) return;
+    if(f->t == UW_TEXTBOX && !strcmp(e->key, "Tab")){ int i = (int)(f - NWL); for(int k = 1; k <= NWN; k++){ NWd *n = &NWL[(i + k) % NWN]; if(nw_textual(n)){ nw_set_focus(n); break; } } return; }
+    if(!strcmp(e->key, "Escape")){ nw_set_focus(NULL); return; }
+    ed_key(f, e); return;
+  }
+  nw_post_key(e->b ? "down" : "up", e->key);
+}
+static void nw_event(const NEv *e){
+  switch(e->t){
+  case NE_KEY: nw_key(e); break;
+  case NE_CHAR: { NWd *f = NS.fid[0] ? nw_byid(NS.fid) : NULL; if(nw_textual(f)) ed_char(f, e->txt); } break;
+  case NE_MOVE: case NE_DOWN: case NE_UP: case NE_WHEEL: nw_mouse(e); break;
+  case NE_RESIZE: if(e->x > 0 && e->y > 0 && (e->x != NW_W || e->y != NW_H)){ NW_W = e->x; NW_H = e->y; NP = xr(NP, (size_t)NW_W * NW_H * sizeof(uint32_t)); } break;
+  case NE_CLOSE: S.win.closed = 1; S.stop = 1; break;
+  default: break;
+  }
+}
+static void nw_beep_queue(void){
+  char snd[256]; pthread_mutex_lock(&WM); snprintf(snd, sizeof snd, "%s", S.win.snd); S.win.snd[0] = 0; pthread_mutex_unlock(&WM);
+  if(!snd[0] || !NS.back || !NS.back->beep) return;
+  for(char *p = snd, *e; p && *p; p = e ? e + 1 : NULL){ e = strchr(p, ';'); if(e) *e = 0; double f = 0, ms = 0; if(sscanf(p, "%lf,%lf", &f, &ms) == 2 && f > 0 && ms > 0) NS.back->beep(f, ms); }
+}
+static void *nw_main(void *a){
+  (void)a; NBack *B = NS.back; NEv e; double lastpaint = 0; int need = 1; unsigned lfv = 0;
+  while(!S.win.closed){
+    int got = B->poll(&e, 12);
+    while(got){ nw_event(&e); need = 1; got = B->poll(&e, 0); }
+    if(nw_sync()) need = 1;
+    pthread_mutex_lock(&WM);
+    if(S.win.fver != lfv && S.win.fd){ size_t n = (size_t)S.win.fw * S.win.fh * 3; if(NS.fw != S.win.fw || NS.fh != S.win.fh) NS.fr = xr(NS.fr, n); memcpy(NS.fr, S.win.fd, n); NS.fw = S.win.fw; NS.fh = S.win.fh; lfv = S.win.fver; need = 1; }
+    pthread_mutex_unlock(&WM);
+    { NWd *f = NS.fid[0] ? nw_byid(NS.fid) : NULL; if(f){ if(f->chg && f->dirty && now() - f->dirty > 0.25) nw_flush(f); if(nw_textual(f) && now() - lastpaint > 0.25) need = 1; } }
+    nw_beep_queue();
+    if(need && now() - lastpaint > 0.008){ nw_paint(); B->blit(NP, NW_W, NW_H); lastpaint = now(); need = 0; }
+  }
+  if(B->close) B->close();
+  return NULL;
+}
+
+#ifndef _WIN32
+/* ---- backend: X11, speaking the protocol directly over the socket (no libX11 needed, so it also works in a static binary) ---- */
+#include <sys/un.h>
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0   /* macOS: SIGPIPE is ignored by main() instead */
+#endif
+#include <poll.h>
+static struct {
+  int fd; unsigned id, root, win, gc, depth; int bpp, msb, w, h, maxreq, kmin, kmax, kpk; unsigned *ks; unsigned del_atom;
+  unsigned char la[32]; int hasla; NEv oq[6]; int nq, qh;
+} XB;
+static unsigned x_u16(const unsigned char *p){ return p[0] | (p[1] << 8); }
+static unsigned x_u32(const unsigned char *p){ return p[0] | (p[1] << 8) | (p[2] << 16) | ((unsigned)p[3] << 24); }
+static void x_p16(unsigned char *p, unsigned v){ p[0] = v & 255; p[1] = (v >> 8) & 255; }
+static void x_p32(unsigned char *p, unsigned v){ p[0] = v & 255; p[1] = (v >> 8) & 255; p[2] = (v >> 16) & 255; p[3] = (v >> 24) & 255; }
+static int x_wr(const void *d, size_t n){ const char *p = d; while(n){ ssize_t k = send(XB.fd, p, n, MSG_NOSIGNAL); if(k <= 0) return -1; p += k; n -= (size_t)k; } return 0; }
+static int x_rd(void *d, size_t n){ char *p = d; while(n){ ssize_t k = recv(XB.fd, p, n, 0); if(k <= 0) return -1; p += k; n -= (size_t)k; } return 0; }
+static int x_connect(const char *disp, int *dn){
+  const char *c = strrchr(disp, ':'); if(!c) return -1; int n = atoi(c + 1); *dn = n;
+  if(c == disp || !strncmp(disp, "unix", 4)){
+    int s = socket(AF_UNIX, SOCK_STREAM, 0); struct sockaddr_un a; memset(&a, 0, sizeof a); a.sun_family = AF_UNIX; snprintf(a.sun_path, sizeof a.sun_path, "/tmp/.X11-unix/X%d", n);
+    if(s >= 0 && connect(s, (struct sockaddr *)&a, sizeof a) == 0) return s; if(s >= 0) close(s); return -1;
+  }
+  char host[200]; snprintf(host, sizeof host, "%.*s", (int)(c - disp), disp); char port[16]; snprintf(port, sizeof port, "%d", 6000 + n);
+  struct addrinfo hi, *r = NULL; memset(&hi, 0, sizeof hi); hi.ai_socktype = SOCK_STREAM; if(getaddrinfo(host, port, &hi, &r) || !r) return -1;
+  int s = socket(r->ai_family, SOCK_STREAM, 0); if(s >= 0 && connect(s, r->ai_addr, r->ai_addrlen)){ close(s); s = -1; } freeaddrinfo(r); return s;
+}
+/* MIT-MAGIC-COOKIE-1 from ~/.Xauthority (or $XAUTHORITY) for this display */
+static int x_cookie(int dn, unsigned char *out){
+  const char *f = getenv("XAUTHORITY"); char pth[400]; if(!f){ const char *h = getenv("HOME"); if(!h) return 0; snprintf(pth, sizeof pth, "%s/.Xauthority", h); f = pth; }
+  FILE *fp = fopen(f, "rb"); if(!fp) return 0; char host[200] = ""; gethostname(host, sizeof host - 1); char num[16]; snprintf(num, sizeof num, "%d", dn); int found = 0;
+  for(int pass = 0; pass < 2 && !found; pass++){
+    rewind(fp);
+    for(;;){
+      unsigned char h2[2]; if(fread(h2, 1, 2, fp) != 2) break; unsigned fam = (h2[0] << 8) | h2[1]; char *f4[4] = {0}; int ln[4] = {0}, bad = 0;
+      for(int i = 0; i < 4; i++){ if(fread(h2, 1, 2, fp) != 2){ bad = 1; break; } ln[i] = (h2[0] << 8) | h2[1]; f4[i] = xm((size_t)ln[i] + 1); if(ln[i] && fread(f4[i], 1, (size_t)ln[i], fp) != (size_t)ln[i]){ bad = 1; break; } f4[i][ln[i]] = 0; }
+      if(!bad && !strcmp(f4[2], "MIT-MAGIC-COOKIE-1") && ln[3] == 16 && (!f4[1][0] || !strcmp(f4[1], num)) && (pass == 1 || fam == 65535 || (fam == 256 && !strcmp(f4[0], host)))){ memcpy(out, f4[3], 16); found = 1; }
+      for(int i = 0; i < 4; i++) free(f4[i]);
+      if(bad || found) break;
+    }
+  }
+  fclose(fp); return found;
+}
+static void x_req(unsigned char *b, int op, int data, int words){ b[0] = (unsigned char)op; b[1] = (unsigned char)data; x_p16(b + 2, (unsigned)words); }
+static unsigned x_atom(const char *name){
+  unsigned char b[64]; int n = (int)strlen(name); int words = 2 + (n + 3) / 4; unsigned char *q = xm((size_t)words * 4); memset(q, 0, (size_t)words * 4);
+  x_req(q, 16, 0, words); x_p16(q + 4, (unsigned)n); memcpy(q + 8, name, (size_t)n); int r = x_wr(q, (size_t)words * 4); free(q); if(r) return 0;
+  for(;;){ if(x_rd(b, 32)) return 0; if(b[0] == 1) return x_u32(b + 8); if(b[0] == 0) return 0; }
+}
+static int x_open(int *w, int *h, const char *title){
+  const char *disp = getenv("DISPLAY"); if(!disp || !*disp) return 0; int dn = 0; XB.fd = x_connect(disp, &dn); if(XB.fd < 0) return 0;
+  unsigned char ck[16]; int hasck = x_cookie(dn, ck); const char *an = "MIT-MAGIC-COOKIE-1"; int al = hasck ? (int)strlen(an) : 0, dl = hasck ? 16 : 0;
+  unsigned char st[12 + 24 + 16 + 8]; memset(st, 0, sizeof st); st[0] = 'l'; x_p16(st + 2, 11); x_p16(st + 4, 0); x_p16(st + 6, (unsigned)al); x_p16(st + 8, (unsigned)dl);
+  int sl = 12 + ((al + 3) & ~3) + ((dl + 3) & ~3); if(al) memcpy(st + 12, an, (size_t)al); if(dl) memcpy(st + 12 + ((al + 3) & ~3), ck, 16);
+  if(x_wr(st, (size_t)sl)) goto fail;
+  unsigned char hd[8]; if(x_rd(hd, 8) || hd[0] != 1) goto fail; size_t n = (size_t)x_u16(hd + 6) * 4; unsigned char *su = xm(n + 1); if(x_rd(su, n)){ free(su); goto fail; }
+  XB.id = x_u32(su + 4); unsigned mask = x_u32(su + 8); int vl = (int)x_u16(su + 16); XB.maxreq = (int)x_u16(su + 18); int nroots = su[20], nfmt = su[21]; XB.msb = su[22] != 0; XB.kmin = su[26]; XB.kmax = su[27];
+  (void)nroots; size_t o = 32 + (size_t)((vl + 3) & ~3); unsigned char *fm = su + o; o += (size_t)nfmt * 8; unsigned char *sc = su + o;
+  XB.root = x_u32(sc); XB.depth = sc[38]; unsigned rvis = x_u32(sc + 32); (void)rvis; XB.bpp = 0; for(int i = 0; i < nfmt; i++) if(fm[i * 8] == XB.depth) XB.bpp = fm[i * 8 + 1];
+  int sw = (int)x_u16(sc + 20), sh = (int)x_u16(sc + 22); free(su); (void)sw; (void)sh;
+  if(XB.bpp != 32 || (XB.depth != 24 && XB.depth != 32)) goto fail;
+  XB.win = XB.id | (mask & (0 - mask)); XB.gc = XB.id | ((mask & (0 - mask)) * 2); if(!(XB.gc & mask)) goto fail;
+  XB.w = *w; XB.h = *h;
+  unsigned char cw[40]; memset(cw, 0, sizeof cw); x_req(cw, 1, 0, 10); x_p32(cw + 4, XB.win); x_p32(cw + 8, XB.root); x_p16(cw + 16, (unsigned)*w); x_p16(cw + 18, (unsigned)*h);
+  x_p16(cw + 22, 1); x_p32(cw + 24, 0); x_p32(cw + 28, 0x2 | 0x800); x_p32(cw + 32, 0x101820); x_p32(cw + 36, 1 | 2 | 4 | 8 | 0x40 | 0x8000 | 0x20000);
+  if(x_wr(cw, 40)) goto fail;
+  unsigned char gc[16]; memset(gc, 0, sizeof gc); x_req(gc, 55, 0, 4); x_p32(gc + 4, XB.gc); x_p32(gc + 8, XB.win); if(x_wr(gc, 16)) goto fail;
+  { int tl = (int)strlen(title); int words = 6 + (tl + 3) / 4; unsigned char *q = xm((size_t)words * 4); memset(q, 0, (size_t)words * 4); x_req(q, 18, 0, words); x_p32(q + 4, XB.win); x_p32(q + 8, 39); x_p32(q + 12, 31); q[16] = 8; x_p32(q + 20, (unsigned)tl); memcpy(q + 24, title, (size_t)tl); x_wr(q, (size_t)words * 4); free(q); }
+  { unsigned wp = x_atom("WM_PROTOCOLS"); XB.del_atom = x_atom("WM_DELETE_WINDOW");
+    if(wp && XB.del_atom){ unsigned char q[24]; memset(q, 0, sizeof q); x_req(q, 18, 0, 6); x_p32(q + 4, XB.win); x_p32(q + 8, wp); x_p32(q + 12, 4); q[16] = 32; x_p32(q + 20, 1); unsigned char q2[28]; memcpy(q2, q, 20); x_req(q2, 18, 0, 7); x_p32(q2 + 20, 1); x_p32(q2 + 24, XB.del_atom); x_wr(q2, 28); } }
+  { unsigned char mp[8]; x_req(mp, 8, 0, 2); x_p32(mp + 4, XB.win); x_wr(mp, 8); }
+  { int cnt = XB.kmax - XB.kmin + 1; unsigned char q[8]; x_req(q, 101, 0, 2); q[4] = (unsigned char)XB.kmin; q[5] = (unsigned char)cnt; q[6] = q[7] = 0; x_wr(q, 8);
+    unsigned char r[32]; for(;;){ if(x_rd(r, 32)) goto fail; if(r[0] == 1) break; if(r[0] == 0) continue; }
+    XB.kpk = r[1]; size_t ln = (size_t)x_u32(r + 4) * 4; unsigned char *d = xm(ln + 1); if(ln && x_rd(d, ln)){ free(d); goto fail; }
+    XB.ks = xm(ln + 4); for(size_t i = 0; i < ln / 4; i++) XB.ks[i] = x_u32(d + i * 4); free(d); }
+  return 1;
+fail: if(XB.fd >= 0) close(XB.fd); XB.fd = -1; return 0;
+}
+static const struct { unsigned ks; const char *nm; } XKN[] = {
+  {0xff08, "Backspace"}, {0xff09, "Tab"}, {0xfe20, "Tab"}, {0xff0d, "Enter"}, {0xff8d, "Enter"}, {0xff1b, "Escape"}, {0xff50, "Home"}, {0xff51, "ArrowLeft"}, {0xff52, "ArrowUp"}, {0xff53, "ArrowRight"}, {0xff54, "ArrowDown"},
+  {0xff55, "PageUp"}, {0xff56, "PageDown"}, {0xff57, "End"}, {0xffff, "Delete"}, {0xff63, "Insert"}, {0xffe1, "Shift"}, {0xffe2, "Shift"}, {0xffe3, "Control"}, {0xffe4, "Control"}, {0xffe9, "Alt"}, {0xffea, "Alt"},
+  {0xfe03, "AltGraph"}, {0xffe7, "Meta"}, {0xffe8, "Meta"}, {0xffeb, "Meta"}, {0xffec, "Meta"}, {0xffe5, "CapsLock"}, {0xff7f, "NumLock"}, {0xff14, "ScrollLock"}, {0xff13, "Pause"}, {0xff67, "ContextMenu"},
+  {0xffaa, "*"}, {0xffab, "+"}, {0xffad, "-"}, {0xffae, "."}, {0xffaf, "/"}, {0, NULL}
+};
+static int x_utf8(unsigned cp, char *o){ if(cp < 0x80){ o[0] = (char)cp; return 1; } if(cp < 0x800){ o[0] = (char)(0xc0 | (cp >> 6)); o[1] = (char)(0x80 | (cp & 63)); return 2; } o[0] = (char)(0xe0 | (cp >> 12)); o[1] = (char)(0x80 | ((cp >> 6) & 63)); o[2] = (char)(0x80 | (cp & 63)); return 3; }
+static unsigned x_dead = 0;   /* pending dead key (acute, grave, circumflex, tilde, diaeresis) */
+static unsigned x_compose(unsigned dead, unsigned ch){
+  static const struct { unsigned d; const char *base, *res; } T[] = {   /* res = UTF-32 list encoded as latin-1 chars */
+    {0xfe51, "aeiouAEIOUy", "\xe1\xe9\xed\xf3\xfa\xc1\xc9\xcd\xd3\xda\xfd"}, {0xfe50, "aeiouAEIOU", "\xe0\xe8\xec\xf2\xf9\xc0\xc8\xcc\xd2\xd9"},
+    {0xfe52, "aeiouAEIOU", "\xe2\xea\xee\xf4\xfb\xc2\xca\xce\xd4\xdb"}, {0xfe53, "anoANO", "\xe3\xf1\xf5\xc3\xd1\xd5"}, {0xfe57, "aeiouyAEIOU", "\xe4\xeb\xef\xf6\xfc\xff\xc4\xcb\xcf\xd6\xdc"}, {0, NULL, NULL} };
+  for(int i = 0; T[i].d; i++) if(T[i].d == dead){ const char *p = strchr(T[i].base, (int)ch); if(p && ch) return (unsigned char)T[i].res[p - T[i].base]; }
+  if(dead == 0xfe51) return 0xb4; if(dead == 0xfe50) return '`'; if(dead == 0xfe52) return '^'; if(dead == 0xfe53) return '~'; if(dead == 0xfe57) return 0xa8; return ch;
+}
+static void x_push(const NEv *e){ if(XB.nq < 6) XB.oq[XB.nq++] = *e; }
+static void x_key(const unsigned char *ev, int down){
+  unsigned kc = ev[1], st = x_u16(ev + 28); if(kc < (unsigned)XB.kmin || kc > (unsigned)XB.kmax || !XB.kpk) return;
+  const unsigned *k = XB.ks + (size_t)(kc - (unsigned)XB.kmin) * (size_t)XB.kpk; int shift = (st & 1) != 0, lock = (st & 2) != 0, altgr = (st & 0x80) != 0;
+  unsigned ks = k[0]; if(altgr && XB.kpk > 4 && k[4]) ks = (shift && XB.kpk > 5 && k[5]) ? k[5] : k[4]; else if(shift && XB.kpk > 1 && k[1]) ks = k[1];
+  if(lock && !altgr && ((ks >= 'a' && ks <= 'z') || (ks >= 'A' && ks <= 'Z') || (ks >= 0xe0 && ks <= 0xfe && ks != 0xf7))){ if(!shift){ if(ks >= 'a' && ks <= 'z') ks -= 32; else if(ks >= 0xe0) ks -= 32; } else { if(ks >= 'A' && ks <= 'Z') ks += 32; } }
+  if(ks >= 0xffb0 && ks <= 0xffb9) ks = (st & 0x10) ? '0' + (ks - 0xffb0) : (ks == 0xffb4 ? 0xff51 : ks == 0xffb6 ? 0xff53 : ks == 0xffb8 ? 0xff52 : ks == 0xffb2 ? 0xff54 : 0);
+  NEv e; memset(&e, 0, sizeof e); e.t = NE_KEY; e.b = down; e.mods = (shift ? NM_SHIFT : 0) | ((st & 4) ? NM_CTRL : 0) | ((st & 8) ? NM_ALT : 0);
+  if(ks == 0) return;
+  if(down && ks >= 0xfe50 && ks <= 0xfe5f){ x_dead = ks; return; }
+  if(ks >= 0xffbe && ks <= 0xffc9){ snprintf(e.key, sizeof e.key, "F%u", ks - 0xffbe + 1); x_push(&e); return; }
+  const char *nm = NULL; for(int i = 0; XKN[i].nm; i++) if(XKN[i].ks == ks){ nm = XKN[i].nm; break; }
+  if(nm){ snprintf(e.key, sizeof e.key, "%s", nm); x_push(&e); if(down && (ks == 0xffaa || ks == 0xffab || ks == 0xffad || ks == 0xffae || ks == 0xffaf)){ NEv c = e; c.t = NE_CHAR; c.txt[0] = nm[0]; c.txt[1] = 0; x_push(&c); } return; }
+  unsigned cp = (ks >= 0x20 && ks <= 0x7e) || (ks >= 0xa0 && ks <= 0xff) ? ks : (ks >= 0x1000100 ? ks - 0x1000000 : 0); if(!cp) return;
+  if(down && x_dead){ cp = x_compose(x_dead, cp); x_dead = 0; }
+  x_utf8(cp, e.key); e.key[x_utf8(cp, e.key)] = 0; x_push(&e);
+  if(down && !(st & (4 | 8))){ NEv c = e; c.t = NE_CHAR; c.b = 0; strcpy(c.txt, e.key); x_push(&c); }
+}
+static int x_next(unsigned char *ev, int ms){
+  if(XB.hasla){ memcpy(ev, XB.la, 32); XB.hasla = 0; return 1; }
+  struct pollfd p = { XB.fd, POLLIN, 0 }; if(poll(&p, 1, ms) <= 0) return 0; if(x_rd(ev, 32)){ ev[0] = 33; ev[1] = 0xff; return 1; } return 1;
+}
+static int x_poll(NEv *e, int ms){
+  for(;;){
+    if(XB.qh < XB.nq){ *e = XB.oq[XB.qh++]; if(XB.qh == XB.nq) XB.qh = XB.nq = 0; return 1; }
+    unsigned char ev[32]; if(!x_next(ev, ms)) return 0; ms = 0; int t = ev[0] & 0x7f; NEv n; memset(&n, 0, sizeof n);
+    if(t == 2) x_key(ev, 1);
+    else if(t == 3){
+      struct pollfd p = { XB.fd, POLLIN, 0 }; int rep = 0;                       /* auto-repeat arrives as Release+Press with the same time: not a real release */
+      if(!XB.hasla && poll(&p, 1, 0) > 0){ if(x_rd(XB.la, 32) == 0) XB.hasla = 1; }
+      if(XB.hasla && (XB.la[0] & 0x7f) == 2 && XB.la[1] == ev[1] && x_u32(XB.la + 4) == x_u32(ev + 4)) rep = 1;
+      if(!rep) x_key(ev, 0);
+    }
+    else if(t == 4 || t == 5){ int b = ev[1]; n.x = (short)x_u16(ev + 24); n.y = (short)x_u16(ev + 26);
+      if(b >= 4 && b <= 5){ if(t == 4){ n.t = NE_WHEEL; n.b = b == 5 ? 1 : -1; x_push(&n); } }
+      else if(b >= 1 && b <= 3){ n.t = t == 4 ? NE_DOWN : NE_UP; n.b = b == 1 ? 0 : b == 2 ? 1 : 2; x_push(&n); } }
+    else if(t == 6){ unsigned st = x_u16(ev + 28); n.t = NE_MOVE; n.x = (short)x_u16(ev + 24); n.y = (short)x_u16(ev + 26); n.b = ((st >> 8) & 1) | ((st >> 9) & 1 ? 4 : 0) | ((st >> 10) & 1 ? 2 : 0); x_push(&n); }
+    else if(t == 12){ n.t = NE_EXPOSE; x_push(&n); }
+    else if(t == 22){ int w = (int)x_u16(ev + 20), h = (int)x_u16(ev + 22); if(w != XB.w || h != XB.h){ XB.w = w; XB.h = h; n.t = NE_RESIZE; n.x = w; n.y = h; x_push(&n); } }
+    else if(t == 33){ if((ev[1] == 0xff) || (x_u32(ev + 12) == XB.del_atom && XB.del_atom)){ n.t = NE_CLOSE; x_push(&n); } }
+    else if(t == 34){ /* keyboard mapping changed: ignored */ }
+  }
+}
+static void x_blit(const uint32_t *px, int w, int h){
+  int rowb = w * 4; int maxb = XB.maxreq * 4 - 32; if(maxb < rowb) return; int rows = maxb / rowb; if(rows < 1) rows = 1; if(rows > h) rows = h;
+  unsigned char *b = xm((size_t)rows * (size_t)rowb + 24);
+  for(int y0 = 0; y0 < h; y0 += rows){
+    int n = h - y0 < rows ? h - y0 : rows; size_t dl = (size_t)n * (size_t)rowb; x_req(b, 72, 2, 6 + (int)(dl / 4)); x_p32(b + 4, XB.win); x_p32(b + 8, XB.gc);
+    x_p16(b + 12, (unsigned)w); x_p16(b + 14, (unsigned)n); x_p16(b + 16, 0); x_p16(b + 18, (unsigned)y0); b[20] = 0; b[21] = (unsigned char)XB.depth; b[22] = b[23] = 0;
+    unsigned char *d = b + 24; const uint32_t *s = px + (size_t)y0 * w;
+    for(size_t i = 0; i < (size_t)n * (size_t)w; i++){ uint32_t v = s[i]; if(XB.msb){ d[0] = 0; d[1] = (unsigned char)(v >> 16); d[2] = (unsigned char)(v >> 8); d[3] = (unsigned char)v; } else { d[0] = (unsigned char)v; d[1] = (unsigned char)(v >> 8); d[2] = (unsigned char)(v >> 16); d[3] = 0; } d += 4; }
+    if(x_wr(b, 24 + dl)) break;
+  }
+  free(b);
+}
+static void x_close(void){ if(XB.fd >= 0){ close(XB.fd); XB.fd = -1; } }
+static NBack NB_X11 = { "x11", x_open, x_poll, x_blit, NULL, x_close, 0 };
+#endif
+
+/* ---- backend: test (headless, scripted). LOGL_NW_SCRIPT = file or inline commands separated by ';' or newlines:
+ *   wait MS | move X Y | down [B] | up [B] | click X Y [B] | wheel N | key [ctrl+|shift+|alt+]NAME | type TEXT | size W H | shot FILE.png | close   (B: 0 left, 1 middle, 2 right) */
+static struct { char *sc; size_t pos; double until; int shot; char shotf[300]; unsigned blits, shotb; uint32_t *last; int w, h, mx, my; NEv q[64]; int qh, qn; } NT;
+static void nt_push(const NEv *e){ if(NT.qn < 64) NT.q[NT.qn++] = *e; }
+static void nt_mouse(int t, int x, int y, int b){ NEv e; memset(&e, 0, sizeof e); e.t = t; e.x = x; e.y = y; e.b = b; nt_push(&e); }
+static void nt_key(const char *spec, int down, int up){
+  int m = 0; for(;;){ if(!strncasecmp(spec, "ctrl+", 5)){ m |= NM_CTRL; spec += 5; } else if(!strncasecmp(spec, "shift+", 6)){ m |= NM_SHIFT; spec += 6; } else if(!strncasecmp(spec, "alt+", 4)){ m |= NM_ALT; spec += 4; } else break; }
+  NEv e; memset(&e, 0, sizeof e); e.t = NE_KEY; e.mods = m; snprintf(e.key, sizeof e.key, "%s", spec);
+  if(down){ e.b = 1; nt_push(&e); if(!m && (unsigned char)spec[0] >= 32 && strlen(spec) < 5 && (strlen(spec) == 1 || (unsigned char)spec[0] >= 0x80)){ NEv c = e; c.t = NE_CHAR; c.b = 0; snprintf(c.txt, sizeof c.txt, "%s", spec); nt_push(&c); } }
+  if(up){ e.b = 0; nt_push(&e); }
+}
+static int nt_open(int *w, int *h, const char *title){
+  (void)title; const char *s = getenv("LOGL_NW_SCRIPT"); if(!s) return 0;
+  FILE *f = fopen(s, "rb"); if(f){ Buf b = {0}; char t[4096]; size_t n; while((n = fread(t, 1, sizeof t, f)) > 0){ for(size_t i = 0; i < n; i++){ char c[2] = {t[i], 0}; bs(&b, c); } } fclose(f); NT.sc = b.s ? b.s : xsn("", 0); } else NT.sc = xsn(s, strlen(s));
+  const char *z = getenv("LOGL_NW_SIZE"); int a, b2; if(z && sscanf(z, "%dx%d", &a, &b2) == 2 && a > 0 && b2 > 0){ *w = a; *h = b2; }
+  return 1;
+}
+static int nt_cmd(void){   /* runs the next script command; 0 at the end */
+  char *p = NT.sc; while(p[NT.pos] == ';' || p[NT.pos] == '\n' || p[NT.pos] == '\r' || p[NT.pos] == ' ') NT.pos++;
+  if(!p[NT.pos]) return 0; size_t e = NT.pos; while(p[e] && p[e] != ';' && p[e] != '\n') e++;
+  char ln[400]; size_t n = e - NT.pos; if(n >= sizeof ln) n = sizeof ln - 1; memcpy(ln, p + NT.pos, n); ln[n] = 0; NT.pos = e; while(n && (ln[n - 1] == '\r' || ln[n - 1] == ' ')) ln[--n] = 0;
+  char cmd[24] = ""; int off = 0; sscanf(ln, "%23s%n", cmd, &off); const char *arg = ln + off; while(*arg == ' ') arg++;
+  int a = 0, b = 0, c = 0; double d = 0;
+  if(!strcmp(cmd, "wait")){ d = atof(arg); NT.until = now() + d / 1000.0; }
+  else if(!strcmp(cmd, "move")){ if(sscanf(arg, "%d %d", &a, &b) == 2){ NT.mx = a; NT.my = b; nt_mouse(NE_MOVE, a, b, 0); } }
+  else if(!strcmp(cmd, "down")){ sscanf(arg, "%d", &c); nt_mouse(NE_DOWN, NT.mx, NT.my, c); }
+  else if(!strcmp(cmd, "up")){ sscanf(arg, "%d", &c); nt_mouse(NE_UP, NT.mx, NT.my, c); }
+  else if(!strcmp(cmd, "click")){ if(sscanf(arg, "%d %d %d", &a, &b, &c) >= 2){ NT.mx = a; NT.my = b; nt_mouse(NE_MOVE, a, b, 0); nt_mouse(NE_DOWN, a, b, c); nt_mouse(NE_UP, a, b, c); } }
+  else if(!strcmp(cmd, "wheel")){ nt_mouse(NE_WHEEL, NT.mx, NT.my, atoi(arg) < 0 ? -1 : 1); }
+  else if(!strcmp(cmd, "key")){ nt_key(arg, 1, 1); }
+  else if(!strcmp(cmd, "keydown")){ nt_key(arg, 1, 0); }
+  else if(!strcmp(cmd, "keyup")){ nt_key(arg, 0, 1); }
+  else if(!strcmp(cmd, "type")){ const char *s = arg; while(*s){ int k = 1; unsigned char u = (unsigned char)*s; if(u >= 0xf0) k = 4; else if(u >= 0xe0) k = 3; else if(u >= 0xc0) k = 2; char t[8]; memcpy(t, s, (size_t)k); t[k] = 0; nt_key(t, 1, 1); s += k; } }
+  else if(!strcmp(cmd, "size")){ if(sscanf(arg, "%d %d", &a, &b) == 2){ NEv r; memset(&r, 0, sizeof r); r.t = NE_RESIZE; r.x = a; r.y = b; nt_push(&r); } }
+  else if(!strcmp(cmd, "shot")){ snprintf(NT.shotf, sizeof NT.shotf, "%s", arg); NT.shot = 1; }
+  else if(!strcmp(cmd, "close")){ NEv r; memset(&r, 0, sizeof r); r.t = NE_CLOSE; nt_push(&r); }
+  return 1;
+}
+static void nt_save(void){
+  if(!NT.last) return; FB f; f.w = NT.w; f.h = NT.h; f.d = xm((size_t)NT.w * NT.h * 3);
+  for(size_t i = 0; i < (size_t)NT.w * NT.h; i++){ uint32_t v = NT.last[i]; f.d[i * 3] = (unsigned char)(v >> 16); f.d[i * 3 + 1] = (unsigned char)(v >> 8); f.d[i * 3 + 2] = (unsigned char)v; }
+  fb_png(&f, NT.shotf); free(f.d);
+}
+static int nt_poll(NEv *e, int ms){
+  for(;;){
+    if(NT.qh < NT.qn){ *e = NT.q[NT.qh++]; if(NT.qh == NT.qn) NT.qh = NT.qn = 0; return 1; }
+    if(NT.shot == 1){ NT.shot = 2; NT.shotb = NT.blits; memset(e, 0, sizeof *e); e->t = NE_EXPOSE; return 1; }
+    if(NT.shot == 2){ if(NT.blits == NT.shotb){ if(ms) usleep((unsigned)ms * 1000); return 0; } nt_save(); NT.shot = 0; continue; }
+    double t = now(); if(t < NT.until){ if(ms){ double r = (NT.until - t) * 1000; usleep((unsigned)((r < ms ? r : ms) * 1000)); } return 0; }
+    if(!nt_cmd()){ if(ms) usleep((unsigned)ms * 1000); return 0; }
+  }
+}
+static void nt_blit(const uint32_t *px, int w, int h){ NT.last = xr(NT.last, (size_t)w * h * 4); memcpy(NT.last, px, (size_t)w * h * 4); NT.w = w; NT.h = h; NT.blits++; }
+static NBack NB_TEST = { "test", nt_open, nt_poll, nt_blit, NULL, NULL, 1 };
+
+#if defined(__linux__) && defined(__has_include)
+#if __has_include(<linux/fb.h>) && __has_include(<linux/input.h>)
+#define NW_HAVE_FBDEV 1
+/* ---- backend: Linux framebuffer (/dev/fb0) + evdev (/dev/input/event*): works with no X server at all, e.g. a bare console on a Raspberry Pi. US keyboard layout. ---- */
+#include <linux/fb.h>
+#include <linux/input.h>
+#include <sys/mman.h>
+#include <sys/ioctl.h>
+#include <poll.h>
+#define LEV_KEY 0x01   /* = EV_KEY of the kernel */
+#undef EV_KEY   /* linux/input.h would silently redefine the interpreter's own EV_KEY enum constant */
+static struct { int fd, kfd, w, h, bpp, stride, ro, go, bo, rl, gl, bl; unsigned char *map; size_t len; int ev[16], evabs[16], nev; struct input_absinfo ax[16], ay[16]; int mx, my, btn, shift, ctrl, alt, caps, moved, kdset; NEv oq[16]; int nq, qh; } FK;
+static void fk_close(void){ if(FK.kfd >= 0 && FK.kdset){ ioctl(FK.kfd, 0x4B3A, 0); FK.kdset = 0; } if(FK.map){ munmap(FK.map, FK.len); FK.map = NULL; } if(FK.fd > 0){ close(FK.fd); FK.fd = -1; } for(int i = 0; i < FK.nev; i++) close(FK.ev[i]); FK.nev = 0; if(FK.kfd >= 0){ close(FK.kfd); FK.kfd = -1; } }
+static int fk_testbit(const unsigned long *a, int bit){ return (a[bit / (8 * (int)sizeof(long))] >> (bit % (8 * (int)sizeof(long)))) & 1; }
+static int fk_open(int *w, int *h, const char *title){
+  (void)title; FK.fd = -1; FK.kfd = -1; const char *dev = getenv("LOGL_FBDEV"); if(!dev) dev = "/dev/fb0";
+  FK.fd = open(dev, O_RDWR); if(FK.fd < 0) return 0;
+  struct fb_var_screeninfo v; struct fb_fix_screeninfo f; if(ioctl(FK.fd, FBIOGET_VSCREENINFO, &v) || ioctl(FK.fd, FBIOGET_FSCREENINFO, &f)){ fk_close(); return 0; }
+  if(v.bits_per_pixel != 32 && v.bits_per_pixel != 16){ fk_close(); return 0; }
+  FK.w = (int)v.xres; FK.h = (int)v.yres; FK.bpp = (int)v.bits_per_pixel; FK.stride = (int)f.line_length; FK.ro = (int)v.red.offset; FK.go = (int)v.green.offset; FK.bo = (int)v.blue.offset; FK.rl = (int)v.red.length; FK.gl = (int)v.green.length; FK.bl = (int)v.blue.length;
+  FK.len = (size_t)f.line_length * v.yres_virtual; FK.map = mmap(NULL, FK.len, PROT_READ | PROT_WRITE, MAP_SHARED, FK.fd, 0); if(FK.map == MAP_FAILED){ FK.map = NULL; fk_close(); return 0; }
+  for(int i = 0; i < 32 && FK.nev < 16; i++){
+    char p[48]; snprintf(p, sizeof p, "/dev/input/event%d", i); int fd = open(p, O_RDONLY | O_NONBLOCK); if(fd < 0) continue;
+    unsigned long ev[(EV_MAX + 8 * sizeof(long)) / (8 * sizeof(long))], key[(KEY_MAX + 8 * sizeof(long)) / (8 * sizeof(long))], rel[(REL_MAX + 8 * sizeof(long)) / (8 * sizeof(long))], ab[(ABS_MAX + 8 * sizeof(long)) / (8 * sizeof(long))];
+    memset(ev, 0, sizeof ev); memset(key, 0, sizeof key); memset(rel, 0, sizeof rel); memset(ab, 0, sizeof ab);
+    ioctl(fd, EVIOCGBIT(0, sizeof ev), ev); ioctl(fd, EVIOCGBIT(LEV_KEY, sizeof key), key); ioctl(fd, EVIOCGBIT(EV_REL, sizeof rel), rel); ioctl(fd, EVIOCGBIT(EV_ABS, sizeof ab), ab);
+    int kb = fk_testbit(ev, LEV_KEY) && fk_testbit(key, KEY_A), ms = fk_testbit(ev, EV_REL) && fk_testbit(rel, REL_X), ab2 = fk_testbit(ev, EV_ABS) && fk_testbit(ab, ABS_X) && fk_testbit(key, BTN_LEFT);
+    if(!kb && !ms && !ab2){ close(fd); continue; }
+    FK.evabs[FK.nev] = ab2 && !ms; if(FK.evabs[FK.nev]){ ioctl(fd, EVIOCGABS(ABS_X), &FK.ax[FK.nev]); ioctl(fd, EVIOCGABS(ABS_Y), &FK.ay[FK.nev]); }
+    FK.ev[FK.nev++] = fd;
+  }
+  if(!FK.nev){ fk_close(); return 0; }
+  { const char *tt[] = {"/dev/tty0", "/dev/console", NULL}; for(int i = 0; tt[i] && FK.kfd < 0; i++) FK.kfd = open(tt[i], O_RDWR); if(FK.kfd >= 0 && ioctl(FK.kfd, 0x4B3A, 1) == 0) FK.kdset = 1; }
+  atexit(fk_close); *w = FK.w; *h = FK.h; FK.mx = FK.w / 2; FK.my = FK.h / 2; return 1;
+}
+static void fk_push(const NEv *e){ if(FK.nq < 16) FK.oq[FK.nq++] = *e; }
+static void fk_key(int code, int val){
+  static const char *LO = "\0\0" "1234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./", *HI = "\0\0" "!@#$%^&*()_+\0\0QWERTYUIOP{}\0\0ASDFGHJKL:\"~\0|ZXCVBNM<>?";
+  static const struct { int c; const char *n; } SP[] = { {1, "Escape"}, {14, "Backspace"}, {15, "Tab"}, {28, "Enter"}, {96, "Enter"}, {29, "Control"}, {97, "Control"}, {42, "Shift"}, {54, "Shift"}, {56, "Alt"}, {100, "AltGraph"}, {58, "CapsLock"}, {102, "Home"}, {103, "ArrowUp"}, {104, "PageUp"}, {105, "ArrowLeft"}, {106, "ArrowRight"}, {107, "End"}, {108, "ArrowDown"}, {109, "PageDown"}, {110, "Insert"}, {111, "Delete"}, {125, "Meta"}, {126, "Meta"}, {0, NULL} };
+  int down = val != 0; if(val == 2) down = 1;
+  if(code == 42 || code == 54) FK.shift = val != 0; if(code == 29 || code == 97) FK.ctrl = val != 0; if(code == 56 || code == 100) FK.alt = val != 0; if(code == 58 && val == 1) FK.caps = !FK.caps;
+  if(code >= BTN_MOUSE && code <= BTN_MIDDLE){ if(val == 2) return; int b = code == BTN_LEFT ? 0 : code == BTN_MIDDLE ? 1 : 2; FK.btn = (FK.btn & ~(1 << (code == BTN_LEFT ? 0 : code == BTN_RIGHT ? 1 : 2))) | (val ? 1 << (code == BTN_LEFT ? 0 : code == BTN_RIGHT ? 1 : 2) : 0);
+    NEv e; memset(&e, 0, sizeof e); e.t = val ? NE_DOWN : NE_UP; e.x = FK.mx; e.y = FK.my; e.b = b; fk_push(&e); return; }
+  NEv e; memset(&e, 0, sizeof e); e.t = NE_KEY; e.b = down; e.mods = (FK.shift ? NM_SHIFT : 0) | (FK.ctrl ? NM_CTRL : 0) | (FK.alt ? NM_ALT : 0);
+  if(code >= 59 && code <= 68){ snprintf(e.key, sizeof e.key, "F%d", code - 58); fk_push(&e); return; }
+  if(code == 87 || code == 88){ snprintf(e.key, sizeof e.key, "F%d", code - 76); fk_push(&e); return; }
+  for(int i = 0; SP[i].n; i++) if(SP[i].c == code){ snprintf(e.key, sizeof e.key, "%s", SP[i].n); fk_push(&e); return; }
+  int ch = 0; if(code == 57) ch = ' '; else if(code >= 2 && code <= 53){ ch = (unsigned char)((FK.shift ? HI : LO)[code]); if(ch && ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) && FK.caps) ch ^= 32; }
+  if(!ch) return; e.key[0] = (char)ch; fk_push(&e);
+  if(val && !FK.ctrl && !FK.alt){ NEv c = e; c.t = NE_CHAR; c.b = 0; c.txt[0] = (char)ch; c.txt[1] = 0; fk_push(&c); }
+}
+static int fk_poll(NEv *e, int ms){
+  for(;;){
+    if(FK.qh < FK.nq){ *e = FK.oq[FK.qh++]; if(FK.qh == FK.nq) FK.qh = FK.nq = 0; return 1; }
+    struct pollfd pf[16]; for(int i = 0; i < FK.nev; i++){ pf[i].fd = FK.ev[i]; pf[i].events = POLLIN; pf[i].revents = 0; }
+    if(poll(pf, (nfds_t)FK.nev, ms) <= 0) return 0; ms = 0;
+    for(int i = 0; i < FK.nev; i++) if(pf[i].revents & POLLIN){
+      struct input_event ie[32]; ssize_t n = read(FK.ev[i], ie, sizeof ie); if(n < 0) continue;
+      for(int k = 0; k < (int)(n / (ssize_t)sizeof ie[0]); k++){
+        struct input_event *q = &ie[k];
+        if(q->type == LEV_KEY) fk_key(q->code, q->value);
+        else if(q->type == EV_REL){ if(q->code == REL_X){ FK.mx += q->value; FK.moved = 1; } else if(q->code == REL_Y){ FK.my += q->value; FK.moved = 1; } else if(q->code == REL_WHEEL){ NEv w; memset(&w, 0, sizeof w); w.t = NE_WHEEL; w.x = FK.mx; w.y = FK.my; w.b = q->value < 0 ? 1 : -1; fk_push(&w); } }
+        else if(q->type == EV_ABS && FK.evabs[i]){ if(q->code == ABS_X){ int r = FK.ax[i].maximum - FK.ax[i].minimum; FK.mx = r > 0 ? (int)((long long)(q->value - FK.ax[i].minimum) * (FK.w - 1) / r) : 0; FK.moved = 1; } else if(q->code == ABS_Y){ int r = FK.ay[i].maximum - FK.ay[i].minimum; FK.my = r > 0 ? (int)((long long)(q->value - FK.ay[i].minimum) * (FK.h - 1) / r) : 0; FK.moved = 1; } }
+        else if(q->type == EV_SYN && FK.moved){ if(FK.mx < 0) FK.mx = 0; if(FK.my < 0) FK.my = 0; if(FK.mx >= FK.w) FK.mx = FK.w - 1; if(FK.my >= FK.h) FK.my = FK.h - 1; NEv m; memset(&m, 0, sizeof m); m.t = NE_MOVE; m.x = FK.mx; m.y = FK.my; m.b = FK.btn; fk_push(&m); FK.moved = 0; }
+      }
+    }
+  }
+}
+static void fk_blit(const uint32_t *px, int w, int h){
+  int cw = w < FK.w ? w : FK.w, ch = h < FK.h ? h : FK.h;
+  for(int y = 0; y < ch; y++){
+    const uint32_t *s = px + (size_t)y * w; unsigned char *d = FK.map + (size_t)y * FK.stride;
+    if(FK.bpp == 32 && FK.ro == 16 && FK.go == 8 && FK.bo == 0) memcpy(d, s, (size_t)cw * 4);
+    else if(FK.bpp == 32) for(int x = 0; x < cw; x++){ uint32_t v = s[x]; ((uint32_t *)d)[x] = (((v >> 16) & 255) << FK.ro) | (((v >> 8) & 255) << FK.go) | ((v & 255) << FK.bo); }
+    else for(int x = 0; x < cw; x++){ uint32_t v = s[x]; ((uint16_t *)d)[x] = (uint16_t)(((((v >> 16) & 255) >> (8 - FK.rl)) << FK.ro) | ((((v >> 8) & 255) >> (8 - FK.gl)) << FK.go) | (((v & 255) >> (8 - FK.bl)) << FK.bo)); }
+  }
+}
+static NBack NB_FB = { "framebuffer", fk_open, fk_poll, fk_blit, NULL, fk_close, 1 };
+#endif
+#endif
+
+#ifdef _WIN32
+/* ---- backend: Win32 (GDI). The window lives in its own thread with its own message loop; gdi32 is loaded at run time so no extra -lgdi32 is needed. ---- */
+static struct { HWND hw; HANDLE ev, ready; CRITICAL_SECTION cs; NEv q[256]; int qh, qt; uint32_t *px; int pw, ph, ow, oh, ok; wchar_t title[200]; int dead; int (WINAPI *sdib)(HDC, int, int, DWORD, DWORD, int, int, UINT, UINT, const void *, const BITMAPINFO *, UINT); } WB;
+static void wb_push(const NEv *e){ EnterCriticalSection(&WB.cs); int n = (WB.qt + 1) % 256; if(n != WB.qh){ WB.q[WB.qt] = *e; WB.qt = n; } LeaveCriticalSection(&WB.cs); SetEvent(WB.ev); }
+static int wb_mods(void){ return ((GetKeyState(VK_SHIFT) & 0x8000) ? NM_SHIFT : 0) | ((GetKeyState(VK_CONTROL) & 0x8000) ? NM_CTRL : 0) | ((GetKeyState(VK_MENU) & 0x8000) ? NM_ALT : 0); }
+static int wb_utf8(unsigned cp, char *o){ if(cp < 0x80){ o[0] = (char)cp; o[1] = 0; return 1; } if(cp < 0x800){ o[0] = (char)(0xc0 | (cp >> 6)); o[1] = (char)(0x80 | (cp & 63)); o[2] = 0; return 2; } o[0] = (char)(0xe0 | (cp >> 12)); o[1] = (char)(0x80 | ((cp >> 6) & 63)); o[2] = (char)(0x80 | (cp & 63)); o[3] = 0; return 3; }
+static const char *wb_vkname(WPARAM vk){
+  switch(vk){
+  case VK_BACK: return "Backspace"; case VK_TAB: return "Tab"; case VK_RETURN: return "Enter"; case VK_ESCAPE: return "Escape"; case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: return "Shift";
+  case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return "Control"; case VK_MENU: case VK_LMENU: return "Alt"; case VK_RMENU: return "AltGraph"; case VK_CAPITAL: return "CapsLock"; case VK_LWIN: case VK_RWIN: return "Meta";
+  case VK_PRIOR: return "PageUp"; case VK_NEXT: return "PageDown"; case VK_END: return "End"; case VK_HOME: return "Home"; case VK_LEFT: return "ArrowLeft"; case VK_UP: return "ArrowUp"; case VK_RIGHT: return "ArrowRight"; case VK_DOWN: return "ArrowDown";
+  case VK_INSERT: return "Insert"; case VK_DELETE: return "Delete"; case VK_MULTIPLY: return "*"; case VK_ADD: return "+"; case VK_SUBTRACT: return "-"; case VK_DECIMAL: return "."; case VK_DIVIDE: return "/"; case VK_APPS: return "ContextMenu"; case VK_PAUSE: return "Pause"; case VK_NUMLOCK: return "NumLock"; case VK_SCROLL: return "ScrollLock";
+  } return NULL;
+}
+static void wb_key(WPARAM vk, LPARAM lp, int down){
+  NEv e; memset(&e, 0, sizeof e); e.t = NE_KEY; e.b = down; e.mods = wb_mods();
+  if(vk >= VK_F1 && vk <= VK_F12){ snprintf(e.key, sizeof e.key, "F%d", (int)(vk - VK_F1 + 1)); wb_push(&e); return; }
+  if(vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9){ e.key[0] = (char)('0' + (vk - VK_NUMPAD0)); wb_push(&e); return; }
+  if(vk == VK_SHIFT){ UINT sc = (UINT)((lp >> 16) & 255); vk = MapVirtualKey(sc, 3 /* MAPVK_VSC_TO_VK_EX */); }
+  const char *nm = wb_vkname(vk); if(nm){ snprintf(e.key, sizeof e.key, "%s", nm); wb_push(&e); return; }
+  BYTE ks[256]; GetKeyboardState(ks); wchar_t wc[4] = {0}; int n = ToUnicode((UINT)vk, (UINT)((lp >> 16) & 255), ks, wc, 4, 4);
+  if(n >= 1 && wc[0] >= 32 && wc[0] != 127){ wb_utf8(wc[0], e.key); wb_push(&e); }
+}
+static LRESULT CALLBACK wb_proc(HWND h, UINT m, WPARAM w, LPARAM l){
+  NEv e; memset(&e, 0, sizeof e);
+  switch(m){
+  case WM_PAINT: {
+    PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); EnterCriticalSection(&WB.cs);
+    if(WB.px && WB.sdib){ BITMAPINFO bi; memset(&bi, 0, sizeof bi); bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = WB.pw; bi.bmiHeader.biHeight = -WB.ph; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+      WB.sdib(dc, 0, 0, (DWORD)WB.pw, (DWORD)WB.ph, 0, 0, 0, (UINT)WB.ph, WB.px, &bi, 0 /* DIB_RGB_COLORS */); }
+    LeaveCriticalSection(&WB.cs); EndPaint(h, &ps); return 0; }
+  case WM_ERASEBKGND: return 1;
+  case WM_MOUSEMOVE: e.t = NE_MOVE; e.x = (short)LOWORD(l); e.y = (short)HIWORD(l); e.b = ((w & MK_LBUTTON) ? 1 : 0) | ((w & MK_RBUTTON) ? 2 : 0) | ((w & MK_MBUTTON) ? 4 : 0); wb_push(&e); return 0;
+  case WM_LBUTTONDOWN: case WM_MBUTTONDOWN: case WM_RBUTTONDOWN: SetCapture(h); e.t = NE_DOWN; e.x = (short)LOWORD(l); e.y = (short)HIWORD(l); e.b = m == WM_LBUTTONDOWN ? 0 : m == WM_MBUTTONDOWN ? 1 : 2; wb_push(&e); return 0;
+  case WM_LBUTTONUP: case WM_MBUTTONUP: case WM_RBUTTONUP: if(!(w & (MK_LBUTTON | MK_MBUTTON | MK_RBUTTON))) ReleaseCapture(); e.t = NE_UP; e.x = (short)LOWORD(l); e.y = (short)HIWORD(l); e.b = m == WM_LBUTTONUP ? 0 : m == WM_MBUTTONUP ? 1 : 2; wb_push(&e); return 0;
+  case WM_MOUSEWHEEL: { POINT p; p.x = (short)LOWORD(l); p.y = (short)HIWORD(l); ScreenToClient(h, &p); e.t = NE_WHEEL; e.x = p.x; e.y = p.y; e.b = (short)HIWORD(w) < 0 ? 1 : -1; wb_push(&e); return 0; }
+  case WM_KEYDOWN: wb_key(w, l, 1); return 0;
+  case WM_KEYUP: wb_key(w, l, 0); return 0;
+  case WM_SYSKEYDOWN: if(w == VK_F4) break; wb_key(w, l, 1); return 0;
+  case WM_SYSKEYUP: if(w == VK_F4) break; wb_key(w, l, 0); return 0;
+  case WM_CHAR: if(w >= 32 && w != 127 && !(GetKeyState(VK_CONTROL) & 0x8000 && !(GetKeyState(VK_MENU) & 0x8000))){ if(w >= 0xd800 && w < 0xe000) return 0; e.t = NE_CHAR; wb_utf8((unsigned)w, e.txt); wb_push(&e); } return 0;
+  case WM_SIZE: if(w != SIZE_MINIMIZED && LOWORD(l) > 0 && HIWORD(l) > 0){ e.t = NE_RESIZE; e.x = LOWORD(l); e.y = HIWORD(l); wb_push(&e); } return 0;
+  case WM_CLOSE: e.t = NE_CLOSE; wb_push(&e); return 0;
+  case WM_APP: DestroyWindow(h); return 0;
+  case WM_DESTROY: PostQuitMessage(0); return 0;
+  }
+  return DefWindowProcW(h, m, w, l);
+}
+static DWORD WINAPI wb_thread(LPVOID a){
+  (void)a; WNDCLASSW wc; memset(&wc, 0, sizeof wc); wc.lpfnWndProc = wb_proc; wc.hInstance = GetModuleHandle(NULL); wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.lpszClassName = L"LoglWindow"; wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
+  RegisterClassW(&wc); RECT r = {0, 0, WB.ow, WB.oh}; AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+  WB.hw = CreateWindowExW(0, L"LoglWindow", WB.title, WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
+  WB.ok = WB.hw != NULL; SetEvent(WB.ready); if(!WB.ok) return 0;
+  MSG msg; while(GetMessage(&msg, NULL, 0, 0) > 0){ TranslateMessage(&msg); DispatchMessage(&msg); }
+  WB.dead = 1; return 0;
+}
+static int wb_open(int *w, int *h, const char *title){
+  InitializeCriticalSection(&WB.cs); WB.ev = CreateEvent(NULL, FALSE, FALSE, NULL); WB.ready = CreateEvent(NULL, TRUE, FALSE, NULL); WB.ow = *w; WB.oh = *h;
+  MultiByteToWideChar(CP_UTF8, 0, title, -1, WB.title, 199); { HMODULE g = LoadLibraryA("gdi32.dll"); if(g) WB.sdib = (void *)GetProcAddress(g, "SetDIBitsToDevice"); if(!WB.sdib) return 0; }
+  { HMODULE u = LoadLibraryA("user32.dll"); if(u){ BOOL (WINAPI *dpi)(void) = (void *)GetProcAddress(u, "SetProcessDPIAware"); if(dpi) dpi(); } }
+  HANDLE t = CreateThread(NULL, 0, wb_thread, NULL, 0, NULL); if(!t) return 0; CloseHandle(t); WaitForSingleObject(WB.ready, 10000); return WB.ok;
+}
+static int wb_poll(NEv *e, int ms){
+  for(;;){
+    EnterCriticalSection(&WB.cs); if(WB.qh != WB.qt){ *e = WB.q[WB.qh]; WB.qh = (WB.qh + 1) % 256; LeaveCriticalSection(&WB.cs); return 1; } LeaveCriticalSection(&WB.cs);
+    if(ms <= 0) return 0; if(WB.dead){ Sleep((DWORD)ms); return 0; } WaitForSingleObject(WB.ev, (DWORD)ms); ms = 0;
+  }
+}
+static void wb_blit(const uint32_t *px, int w, int h){ EnterCriticalSection(&WB.cs); if(w != WB.pw || h != WB.ph){ WB.px = xr(WB.px, (size_t)w * h * 4); WB.pw = w; WB.ph = h; } memcpy(WB.px, px, (size_t)w * h * 4); LeaveCriticalSection(&WB.cs); InvalidateRect(WB.hw, NULL, FALSE); }
+static void wb_beep(double f, double ms){ if(ms > 1000) ms = 1000; if(f < 37) f = 37; if(f > 32767) f = 32767; Beep((DWORD)f, (DWORD)ms); }
+static void wb_close(void){ if(WB.hw && !WB.dead) PostMessage(WB.hw, WM_APP, 0, 0); }
+static NBack NB_WIN = { "win32", wb_open, wb_poll, wb_blit, wb_beep, wb_close, 0 };
+#endif
+
+/* ---- choosing and starting the backend ---- */
+static NBack *nw_pick(const char *want){
+  if(want && !strcmp(want, "test")) return &NB_TEST;
+  if(getenv("LOGL_NW_SCRIPT") && (!want || !*want)) return &NB_TEST;
+#ifdef _WIN32
+  return &NB_WIN;
+#else
+  int wantfb = want && !strcmp(want, "fb");
+  if(!wantfb && getenv("DISPLAY") && *getenv("DISPLAY")) return &NB_X11;
+  #ifdef NW_HAVE_FBDEV
+  if(wantfb || S.nwforce || isatty(0)) return &NB_FB;
+  #endif
+  return NULL;
+#endif
+}
+static const char *nw_name(void){ return NS.back ? NS.back->name : "?"; }
+static int nw_start(void){
+  const char *want = getenv("LOGL_WINDOW_BACKEND"); NBack *B = nw_pick(want); if(!B) return 0;
+  int w = 960, h = 640; if(S.fb){ w = S.fb->w > 640 ? S.fb->w : 640; h = (S.fb->h > 400 ? S.fb->h : 400) + NBAR; }
+  if(!B->open(&w, &h, "Logl")) return 0;
+  NS.back = B; NW_W = w; NW_H = h; NP = xm((size_t)w * h * sizeof(uint32_t)); memset(NP, 0, (size_t)w * h * sizeof(uint32_t)); NS.up = 1;
+  pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_attr_setstacksize(&at, 1 << 20);
+  pthread_create(&th, &at, nw_main, NULL); return 1;
+}
+/*NW-END*/
 
 /* ================================================================ libraries: built-in ones + Log libraries found on disk */
 static const char *LEXT[] = {".log+", ".log-", ".log++", ".logall", NULL};
@@ -5061,7 +6057,7 @@ static int alive_events(void){ if(S.win.on && !S.win.closed) return 1; if(S.nstd
 static void halt_all(void){ S.stop = 1; for(int i = 0; i < S.ntasks; i++) S.tasks[i]->stop = 1; }
 static void wait_events(void){
   present();
-  if(alive_events() && !S.stop){ out(S.win.on ? "Window open: close the browser tab or press Ctrl+C to exit" : "Waiting for events (Ctrl+C to exit)"); while(alive_events() && !S.stop){ present_maybe(); nap(50000); } }
+  if(alive_events() && !S.stop){ out(S.win.on ? (S.win.native ? "Window open: close the window or press Ctrl+C to exit" : "Window open: close the browser tab or press Ctrl+C to exit") : "Waiting for events (Ctrl+C to exit)"); while(alive_events() && !S.stop){ present_maybe(); nap(50000); } }
 }
 /* ---- v2.1: safe outputs + watchdog ----
  * Pin:N("Safe;Low") marks an output as "safe when something goes wrong". Those pins are driven to their safe level when the watchdog
@@ -5166,10 +6162,11 @@ static void usage(void){
   puts("Logl " LOGL_VERSION " - Log+/Log-/Log++/LogAll interpreter\n"
        "usage: logl [file] [--png X] [--no-wait] [--check] [--root DIR] [--show] [--ansi] [--plain]\n"
        "             [--strict] [--repl] [--lang log+|log-|log++|logall] [--hw] [--version]\n"
-       "             [--window] [--no-window] [--no-browser] [--port N] [--no-bytecode]\n"
+       "             [--window[=native|browser|auto]] [--no-window] [--no-browser] [--port N] [--no-bytecode]\n"
        "             [--ram KB] [--allow-raw] [--allow-disk] [--allow-pins] [--allow-net] [--allow-all]\n"
        "       logl pkg list | logl pkg install NAME\n"
-       "  Graphics, events and UI programs open a window in your web browser (local only).\n"
+       "  Graphics, events and UI programs open a native window (X11, Windows, Linux framebuffer); if none is available they use your web browser (local only).\n"
+       "  --window=browser forces the browser window; --window=native forces the native one (also LOGL_WINDOW=native|browser).\n"
        "  --no-window  never open a window (G3D/Screen still render, e.g. with --png)\n"
        "  --no-browser print the window address instead of opening the browser\n"
        "  with no file it opens the interactive REPL.\n"
@@ -5208,6 +6205,7 @@ int main(int argc, char **argv){
     else if(!strcmp(a, "--allow-all")) S.allow_disk = S.allow_pins = S.allow_net = S.allowraw = 1;
     else if(!strcmp(a, "--ram") && i + 1 < argc){ long kb = atol(argv[++i]); if(kb < 1) kb = 1; if(kb > 1048576) kb = 1048576; S.memsz = (size_t)kb * 1024; }
     else if(!strcmp(a, "--window")) S.forcewin = 1;
+    else if(!strncmp(a, "--window=", 9)){ S.forcewin = 1; const char *v = a + 9; S.winmode = !strcmp(v, "native") ? 1 : !strcmp(v, "browser") ? 2 : 0; if(strcmp(v, "native") && strcmp(v, "browser") && strcmp(v, "auto")){ fprintf(stderr, "--window= expects native, browser or auto\n"); return 2; } }
     else if(!strcmp(a, "--no-window")) S.nowin = 1;
     else if(!strcmp(a, "--no-browser")) S.nobrowser = 1;
     else if(!strcmp(a, "--no-bytecode")) g_bc = 0;   /* v2.2: use the old tree-walking interpreter (reference engine, for comparing) */
