@@ -7,7 +7,8 @@ cd "$(dirname "$0")"
 CC=${CC:-gcc}
 PROG=${PROG:-$(ls *.c | grep -v '^rt_\|^ext_' | head -1 | sed 's/\.c$//')}
 CF="-std=gnu11 -O2 -Wall -Wno-misleading-indentation -Wno-unused-function -Wno-unused-variable -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -mno-red-zone -mcmodel=small -msse2 -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns -nostdlib"
-$CC $CF -c boot.S -o boot.o
+$CC $CF -c boot.S -o boot.o                           # no video request: what QEMU -kernel accepts
+$CC $CF -Wa,--defsym,MB_VIDEO=1 -c boot.S -o boot_video.o   # asks GRUB for a 1024x768x32 framebuffer
 $CC $CF -c rt_kernel.c -o rt_kernel.o
 $CC $CF -c "$PROG.c" -o prog.o
 EXT=""
@@ -15,8 +16,9 @@ for f in ext_*.c ext_*.S ext_*.s; do                  # C / assembly files added
   [ -f "$f" ] || continue
   $CC $CF -c "$f" -o "$f.o"; EXT="$EXT $f.o"
 done
-$CC -nostdlib -static -no-pie -T linker.ld -Wl,-z,max-page-size=4096 -Wl,-z,noexecstack -o kernel.elf boot.o rt_kernel.o prog.o $EXT
-objcopy -O elf32-i386 kernel.elf kernel32.elf
+$CC -nostdlib -static -no-pie -T linker.ld -Wl,-z,max-page-size=4096 -Wl,-z,noexecstack -o kernel32_src.elf boot.o rt_kernel.o prog.o $EXT
+$CC -nostdlib -static -no-pie -T linker.ld -Wl,-z,max-page-size=4096 -Wl,-z,noexecstack -o kernel.elf boot_video.o rt_kernel.o prog.o $EXT
+objcopy -O elf32-i386 kernel32_src.elf kernel32.elf
 echo "built: kernel.elf kernel32.elf"
 echo "run:   qemu-system-x86_64 -kernel kernel32.elf -serial stdio -m 128"
 if command -v grub-mkrescue >/dev/null 2>&1; then

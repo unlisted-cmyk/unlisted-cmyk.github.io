@@ -1,7 +1,11 @@
 /* boot.S - multiboot1 entry (32-bit) -> long mode -> kmain().  Also the 256 interrupt stubs.
    Works with GRUB ("multiboot /boot/kernel.elf") and with QEMU "-kernel" (after objcopy to elf32-i386, see build.sh). */
 .set MB_MAGIC,    0x1BADB002
-.set MB_FLAGS,    0x00000007            /* page-align modules, memory info, video mode */
+.ifdef MB_VIDEO
+.set MB_FLAGS,    0x00000007            /* page-align modules, memory info, video mode (GRUB sets a 1024x768x32 framebuffer) */
+.else
+.set MB_FLAGS,    0x00000003            /* page-align modules, memory info (QEMU -kernel rejects the video-mode bit) */
+.endif
 .set MB_CHECKSUM, -(MB_MAGIC + MB_FLAGS)
 
 .section .multiboot, "a"
