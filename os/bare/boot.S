@@ -102,8 +102,6 @@ long_entry:
     mov $stack_top, %rsp
     cld
     xor %ebp, %ebp
-    mov mb_info(%rip), %edi
-    mov mb_magic(%rip), %esi
     /* IDT first, so that any CPU exception from here on is reported on COM1 instead of causing a silent triple fault */
     lea isr_table(%rip), %rsi
     lea idt64(%rip), %rdi
@@ -127,6 +125,8 @@ long_entry:
     mov $0x3F8, %dx
     mov $'5', %al
     out %al, %dx
+    mov mb_info(%rip), %edi             /* kmain(mbi, magic): loaded AFTER the IDT loop, which uses rsi/rdi */
+    mov mb_magic(%rip), %esi
     call kmain
 4:  cli
     hlt
