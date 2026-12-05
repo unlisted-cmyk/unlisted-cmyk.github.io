@@ -124,7 +124,7 @@ run_bare_build() {   # freestanding x86-64 build of a Log- program: must compile
   else echo "FAIL  $name"; fail=$((fail+1)); head -5 "tests/.kern_$name.err"; fi
   rm -rf "tests/.kern_$name" "tests/.kern_$name.err"
 }
-if [ "$(uname -s)" = Linux ] && command -v cc >/dev/null 2>&1; then
+if [ "$(uname -s)" = Linux ] && command -v cc >/dev/null 2>&1; then   # bare tests: Linux only (hosted runtime + x86-64 freestanding build); not verified on macOS/Windows
   run_bare b01_core      b01_core.log-
   run_bare b02_text_flow b02_text_flow.log-
   run_bare b04_strings   b04_strings.log-

@@ -18,7 +18,11 @@ static inline double rt_fmod(double a, double b){
   double q = rt_trunc(a / b); double r = a - q * b;
   if(r != r) return r; return r;
 }
+#if defined(__x86_64__) || defined(__i386__)
 static inline double rt_sqrt(double x){ if(x < 0) return 0.0 / 0.0; double r; __asm__("sqrtsd %1, %0" : "=x"(r) : "x"(x)); return r; }
+#else   /* hosted test runtime on other CPUs (ARM64 CI ...): the compiler's builtin */
+static inline double rt_sqrt(double x){ if(x < 0) return 0.0 / 0.0; return __builtin_sqrt(x); }
+#endif
 static inline double rt_pow(double a, double b){
   if(b == rt_floor(b) && b >= -1024 && b <= 1024){ int neg = b < 0; long long n = (long long)(neg ? -b : b); double r = 1, base = a; while(n){ if(n & 1) r *= base; base *= base; n >>= 1; } return neg ? 1 / r : r; }
   if(b == 0.5) return rt_sqrt(a);

@@ -7141,7 +7141,11 @@ static const struct { const char *name; const char *data; } BARE_FILES[] = {
 "  double q = rt_trunc(a / b); double r = a - q * b;\n"
 "  if(r != r) return r; return r;\n"
 "}\n"
+"#if defined(__x86_64__) || defined(__i386__)\n"
 "static inline double rt_sqrt(double x){ if(x < 0) return 0.0 / 0.0; double r; __asm__(\"sqrtsd %1, %0\" : \"=x\"(r) : \"x\"(x)); return r; }\n"
+"#else   /* hosted test runtime on other CPUs (ARM64 CI ...): the compiler's builtin */\n"
+"static inline double rt_sqrt(double x){ if(x < 0) return 0.0 / 0.0; return __builtin_sqrt(x); }\n"
+"#endif\n"
 "static inline double rt_pow(double a, double b){\n"
 "  if(b == rt_floor(b) && b >= -1024 && b <= 1024){ int neg = b < 0; long long n = (long long)(neg \? -b : b); double r = 1, base = a; while(n){ if(n & 1) r *= base; base *= base; n >>= 1; } return neg \? 1 / r : r; }\n"
 "  if(b == 0.5) return rt_sqrt(a);\n"
@@ -8083,7 +8087,7 @@ static int bare_cmd(int argc, char **argv){
   printf("Log- -> C: %s/%s.c (%s)\n", dd, base, hosted ? "hosted test runtime" : "bare-metal x86-64");
   if(build){
     char cmd[2000];
-    if(hosted) snprintf(cmd, sizeof cmd, "cc -std=gnu11 -O1 -w -I'%s' -o '%s/host_run' '%s/%s.c' '%s/rt_host.c' $(ls '%s'/ext_*.c 2>/dev/null)", dd, dd, dd, base, dd, dd);
+    if(hosted) snprintf(cmd, sizeof cmd, "cc -std=gnu11 -O1 -w -I'%s' -o '%s/host_run' '%s/%s.c' '%s/rt_host.c' $(ls '%s'/ext_*.c 2>/dev/null) -lm", dd, dd, dd, base, dd, dd);
     else snprintf(cmd, sizeof cmd, "PROG='%s' sh '%s/build.sh'", base, dd);
     int rc = system(cmd); if(rc){ fprintf(stderr, "logl --bare: the build failed (%d)\n", rc); return 1; }
   } else if(!hosted) printf("Next: sh %s/build.sh   then   qemu-system-x86_64 -kernel %s/kernel32.elf -serial stdio -m 128\n", dd, dd);
