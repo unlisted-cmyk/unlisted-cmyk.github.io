@@ -28,14 +28,21 @@ stack_top:
 mb_magic: .skip 4
 mb_info:  .skip 4
 
+.macro DBG c                            /* boot progress marker on COM1 (clobbers dx, al) */
+    mov $0x3F8, %dx
+    mov $\c, %al
+    out %al, %dx
+.endm
 .section .text
 .code32
 .global _start
 _start:
     cli
+    cld
     mov $stack_top, %esp
     mov %eax, mb_magic
     mov %ebx, mb_info
+    DBG '1'
     /* PML4[0] -> PDPT; PDPT[0..3] -> four page directories of 2 MB pages (identity map of the first 4 GB) */
     mov $pdpt, %eax
     or $3, %eax
@@ -60,6 +67,7 @@ _start:
     inc %ecx
     cmp $2048, %ecx
     jne 2b
+    DBG '2'
     mov %cr4, %eax
     or $0x620, %eax                     /* PAE, OSFXSR, OSXMMEXCPT */
     mov %eax, %cr4
@@ -73,11 +81,15 @@ _start:
     and $0xFFFFFFFB, %eax               /* clear EM */
     or $0x80000003, %eax                /* PG, MP, PE */
     mov %eax, %cr0
+    DBG '3'
     lgdt gdt_ptr
     ljmp $0x08, $long_entry
 
 .code64
 long_entry:
+    mov $0x3F8, %dx
+    mov $'4', %al
+    out %al, %dx
     mov $0x10, %ax
     mov %ax, %ds
     mov %ax, %es
@@ -86,9 +98,13 @@ long_entry:
     mov %ax, %fs
     mov %ax, %gs
     mov $stack_top, %rsp
+    cld
     xor %ebp, %ebp
     mov mb_info(%rip), %edi
     mov mb_magic(%rip), %esi
+    mov $0x3F8, %dx
+    mov $'5', %al
+    out %al, %dx
     call kmain
 4:  cli
     hlt

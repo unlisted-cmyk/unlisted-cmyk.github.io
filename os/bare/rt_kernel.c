@@ -315,7 +315,7 @@ void rt_text(long long x, long long y, const char *s, uint32_t c, long long size
 
 /* ---------------------------------------------------------------- start */
 void kmain(uint32_t mbi, uint32_t magic){
-  ser_init();
+  ser_init(); ser_put('A');
   uintptr_t hi = 64u << 20;
   const uint32_t *mb = (const uint32_t *)(uintptr_t)mbi;
   if(magic == 0x2BADB002u && mb){
@@ -327,11 +327,11 @@ void kmain(uint32_t mbi, uint32_t magic){
     }
   }
   if(hi > ((uintptr_t)8 << 20)) hi -= (uintptr_t)2 << 20;     /* QEMU/firmware keep tables at the very top of RAM */
-  heap_init((uintptr_t)_end, hi);
+  heap_init((uintptr_t)_end, hi); ser_put('B');
   if(bga_find()){ if(!fb_ok) bga_mode(1024, 768); }
-  if(fb_ok) fb_fill(0);
-  idt_init(); pic_init(); pit_init(); ps2_init();
-  __asm__ volatile("sti");
+  ser_put('C'); if(fb_ok) fb_fill(0); ser_put('D');
+  idt_init(); pic_init(); pit_init(); ps2_init(); ser_put('E');
+  __asm__ volatile("sti"); ser_put('F'); puts_("\n");
   log_main();
   for(;;){ rt_idle(); if(!nk && !nm_ && !nt && !ntm && !bb){ puts_("[end]\n"); rt_poweroff(); } }
 }
