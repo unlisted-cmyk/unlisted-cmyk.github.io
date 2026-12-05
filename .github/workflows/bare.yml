@@ -7,16 +7,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Instalar archivos subidos (logos_v24_full.zip)
+      - name: Instalar el zip (busca logos_v24*.zip en cualquier carpeta)
         run: |
-          if [ -f logos_v24_full.zip ]; then
-            unzip -o logos_v24_full.zip
-            rm logos_v24_full.zip
+          echo "Archivos zip encontrados en el repo:"
+          find . -name '*.zip' -not -path './.git/*' || true
+          Z=$(find . -name 'logos_v24*.zip' -not -path './.git/*' | head -1)
+          if [ -n "$Z" ]; then
+            echo ">>> Instalando $Z"
+            unzip -o "$Z"
+            rm -f "$Z"
             git config user.name "github-actions"
             git config user.email "actions@github.com"
             git add -A
             git commit -m "Instalar v2.4 (--bare)" || true
             git push
+          else
+            echo ">>> NO hay zip: se usan los archivos que ya estan en el repo"
+          fi
+          echo "--- version de os/bare/test_boot.sh en el repo:"
+          head -3 os/bare/test_boot.sh
+          grep -c "DBG" os/bare/boot.S || true
+          if ! grep -q "test_boot v3" os/bare/test_boot.sh; then
+            echo "ERROR: el repo todavia tiene los archivos VIEJOS. Sube de nuevo logos_v24_full.zip a la raiz del repo y vuelve a correr."
+            exit 1
           fi
       - name: Herramientas
         run: |
@@ -34,6 +47,7 @@ jobs:
           ls -la minios_os
           (printf 'sendkey h\nsendkey e\nsendkey l\nsendkey p\nsendkey ret\n'; sleep 3; printf 'screendump minios.ppm\n'; sleep 1; printf 'quit\n') | timeout 60 qemu-system-x86_64 -kernel minios_os/kernel32.elf -m 128 -display none -monitor stdio -serial file:minios_serial.log >/dev/null 2>&1 || true
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: minios
           path: |
