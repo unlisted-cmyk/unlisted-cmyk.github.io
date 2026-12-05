@@ -5,7 +5,7 @@ set -e
 LOGL=${1:?usage: test_boot.sh ./logl [program.log-]}
 PROG=${2:-os/bare/examples/boot_test.log-}
 OUT=$(mktemp -d)
-echo "[test_boot v3 - con marcadores de arranque]"
+echo "[test_boot v3 - v5 IDT temprana]"
 "$LOGL" --bare "$PROG" --build -o "$OUT/os" >"$OUT/build.log" 2>&1 || { cat "$OUT/build.log"; exit 1; }
 timeout 60 qemu-system-x86_64 -kernel "$OUT/os/kernel32.elf" -m 128 -display none -no-reboot -d int,cpu_reset,guest_errors -D "$OUT/qemu.log" -serial "file:$OUT/serial.log" >"$OUT/qemu.out" 2>&1 || true
 echo "--- qemu stdout/stderr:"; cat "$OUT/qemu.out"

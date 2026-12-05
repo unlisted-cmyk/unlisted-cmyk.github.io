@@ -23,6 +23,8 @@ pml4:  .skip 4096
 pdpt:  .skip 4096
 pd:    .skip 4096 * 4
 .align 16
+idt64: .skip 4096
+.align 16
 .skip 65536
 stack_top:
 mb_magic: .skip 4
@@ -102,6 +104,26 @@ long_entry:
     xor %ebp, %ebp
     mov mb_info(%rip), %edi
     mov mb_magic(%rip), %esi
+    /* IDT first, so that any CPU exception from here on is reported on COM1 instead of causing a silent triple fault */
+    lea isr_table(%rip), %rsi
+    lea idt64(%rip), %rdi
+    mov $256, %ecx
+6:  mov (%rsi), %rax
+    mov %ax, (%rdi)
+    movw $0x08, 2(%rdi)
+    movb $0, 4(%rdi)
+    movb $0x8E, 5(%rdi)
+    shr $16, %rax
+    mov %ax, 6(%rdi)
+    shr $16, %rax
+    mov %eax, 8(%rdi)
+    movl $0, 12(%rdi)
+    add $8, %rsi
+    add $16, %rdi
+    dec %ecx
+    jnz 6b
+    lea idt_ptr(%rip), %rax
+    lidt (%rax)
     mov $0x3F8, %dx
     mov $'5', %al
     out %al, %dx
@@ -110,6 +132,11 @@ long_entry:
     hlt
     jmp 4b
 
+.section .data
+.align 8
+idt_ptr:
+    .word 4095
+    .quad idt64
 .section .rodata
 .align 16
 gdt:

@@ -152,7 +152,8 @@ void isr_dispatch(Frame *f){
   int v = (int)f->vec;
   if(v < 32){
     if(ufn[v]){ ufn[v](); return; }
-    puts_("\nEXCEPTION "); { char t[4] = {(char)('0' + v / 10), (char)('0' + v % 10), 0}; puts_(t); } puts_(" rip="); hex_(f->rip); puts_(" err="); hex_(f->err); puts_("\n");
+    puts_("\nEXCEPTION "); { char t[4] = {(char)('0' + v / 10), (char)('0' + v % 10), 0}; puts_(t); } puts_(" rip="); hex_(f->rip); puts_(" err="); hex_(f->err); puts_(" cr0="); { uint64_t c; __asm__ volatile("mov %%cr0,%0" : "=r"(c)); hex_(c); } puts_(" cr4="); { uint64_t c; __asm__ volatile("mov %%cr4,%0" : "=r"(c)); hex_(c); }
+    puts_("\ncode@rip:"); for(int i = -2; i < 10; i++){ unsigned char b = *(volatile unsigned char *)(uintptr_t)(f->rip + (uint64_t)(int64_t)i); char t[4] = {' ', "0123456789abcdef"[b >> 4], "0123456789abcdef"[b & 15], 0}; puts_(t); } puts_("\n");
     if(v == 14){ uint64_t cr2; __asm__ volatile("mov %%cr2,%0" : "=r"(cr2)); puts_("cr2="); hex_(cr2); puts_("\n"); }
     halt_forever();
   }
@@ -339,7 +340,7 @@ void kmain(uint32_t mbi, uint32_t magic){
   heap_init((uintptr_t)_end, hi); ser_put('B');
   if(bga_find()){ if(!fb_ok) bga_mode(1024, 768); }
   ser_put('C'); if(fb_ok) fb_fill(0); ser_put('D');
-  idt_init(); pic_init(); pit_init(); ps2_init(); ser_put('E');
+  pic_init(); pit_init(); ps2_init(); ser_put('E');
   __asm__ volatile("sti"); ser_put('F'); puts_("\n");
   log_main();
   for(;;){ rt_idle(); if(!nk && !nm_ && !nt && !ntm && !bb){ puts_("[end]\n"); rt_poweroff(); } }
