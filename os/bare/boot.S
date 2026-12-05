@@ -1,0 +1,185 @@
+/* boot.S - multiboot1 entry (32-bit) -> long mode -> kmain().  Also the 256 interrupt stubs.
+   Works with GRUB ("multiboot /boot/kernel.elf") and with QEMU "-kernel" (after objcopy to elf32-i386, see build.sh). */
+.set MB_MAGIC,    0x1BADB002
+.set MB_FLAGS,    0x00000007            /* page-align modules, memory info, video mode */
+.set MB_CHECKSUM, -(MB_MAGIC + MB_FLAGS)
+
+.section .multiboot, "a"
+.align 4
+.long MB_MAGIC
+.long MB_FLAGS
+.long MB_CHECKSUM
+.long 0, 0, 0, 0, 0                     /* address fields (unused: ELF) */
+.long 0                                 /* linear graphics mode */
+.long 1024, 768, 32
+
+.section .bootdata, "aw", @nobits
+.align 4096
+pml4:  .skip 4096
+pdpt:  .skip 4096
+pd:    .skip 4096 * 4
+.align 16
+.skip 65536
+stack_top:
+mb_magic: .skip 4
+mb_info:  .skip 4
+
+.section .text
+.code32
+.global _start
+_start:
+    cli
+    mov $stack_top, %esp
+    mov %eax, mb_magic
+    mov %ebx, mb_info
+    /* PML4[0] -> PDPT; PDPT[0..3] -> four page directories of 2 MB pages (identity map of the first 4 GB) */
+    mov $pdpt, %eax
+    or $3, %eax
+    mov %eax, pml4
+    xor %ecx, %ecx
+1:  mov %ecx, %eax
+    shl $12, %eax
+    add $pd, %eax
+    or $3, %eax
+    mov %eax, pdpt(,%ecx,8)
+    inc %ecx
+    cmp $4, %ecx
+    jne 1b
+    xor %ecx, %ecx
+2:  mov %ecx, %eax
+    shl $21, %eax
+    or $0x83, %eax                      /* present, writable, 2 MB */
+    cmp $1536, %ecx                     /* >= 3 GB: device memory, uncached */
+    jb 3f
+    or $0x18, %eax
+3:  mov %eax, pd(,%ecx,8)
+    inc %ecx
+    cmp $2048, %ecx
+    jne 2b
+    mov %cr4, %eax
+    or $0x620, %eax                     /* PAE, OSFXSR, OSXMMEXCPT */
+    mov %eax, %cr4
+    mov $pml4, %eax
+    mov %eax, %cr3
+    mov $0xC0000080, %ecx
+    rdmsr
+    or $0x100, %eax                     /* LME */
+    wrmsr
+    mov %cr0, %eax
+    and $0xFFFFFFFB, %eax               /* clear EM */
+    or $0x80000003, %eax                /* PG, MP, PE */
+    mov %eax, %cr0
+    lgdt gdt_ptr
+    ljmp $0x08, $long_entry
+
+.code64
+long_entry:
+    mov $0x10, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %ax, %ss
+    xor %ax, %ax
+    mov %ax, %fs
+    mov %ax, %gs
+    mov $stack_top, %rsp
+    xor %ebp, %ebp
+    mov mb_info(%rip), %edi
+    mov mb_magic(%rip), %esi
+    call kmain
+4:  cli
+    hlt
+    jmp 4b
+
+.section .rodata
+.align 16
+gdt:
+    .quad 0
+    .quad 0x00AF9A000000FFFF            /* 0x08: 64-bit code */
+    .quad 0x00CF92000000FFFF            /* 0x10: data */
+gdt_ptr:
+    .word 23
+    .long gdt
+
+/* ---- interrupt stubs ---- */
+.section .text
+.code64
+.macro ISR_NOERR n
+isr_\n:
+    pushq $0
+    pushq $\n
+    jmp isr_common
+.endm
+.macro ISR_ERR n
+isr_\n:
+    pushq $\n
+    jmp isr_common
+.endm
+.altmacro
+.macro ISR_AUTO n
+  .if (\n == 8) || (\n >= 10 && \n <= 14) || (\n == 17) || (\n == 21) || (\n == 29) || (\n == 30)
+    ISR_ERR \n
+  .else
+    ISR_NOERR \n
+  .endif
+.endm
+.set i, 0
+.rept 256
+    ISR_AUTO %i
+    .set i, i + 1
+.endr
+
+isr_common:
+    push %rax
+    push %rcx
+    push %rdx
+    push %rbx
+    push %rbp
+    push %rsi
+    push %rdi
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    mov %rsp, %rbx
+    sub $512, %rsp
+    and $-16, %rsp
+    fxsave (%rsp)
+    mov %rbx, %rdi                      /* frame pointer */
+    cld
+    call isr_dispatch
+    fxrstor (%rsp)
+    mov %rbx, %rsp
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rdi
+    pop %rsi
+    pop %rbp
+    pop %rbx
+    pop %rdx
+    pop %rcx
+    pop %rax
+    add $16, %rsp
+    iretq
+
+.section .rodata
+.align 8
+.global isr_table
+isr_table:
+.macro ISR_ENTRY n
+    .quad isr_\n
+.endm
+.set i, 0
+.rept 256
+    ISR_ENTRY %i
+    .set i, i + 1
+.endr

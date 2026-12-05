@@ -1,0 +1,20 @@
+<log+>
+// LogOS text shell (serial console / no screen). Type a command; "exit" turns the machine off.
+Var:line("Value;''")
+Var:r("Value;0")
+Print("LogOS shell. Commands run with /bin/sh if present; 'exit' powers off.")
+Loop
+{
+ Wait("ms;1")
+ Input:line("Prompt;logos>")
+ If(line=='exit')
+ {
+  Os:Poweroff()
+  Stop
+ }
+ If(line!='')
+ {
+  Os:Run("Shell;{line}";"Timeout;20000";"Merge;1";"Into;r")
+  Print("{r.out}")
+ }
+}

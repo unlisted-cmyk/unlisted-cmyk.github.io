@@ -1,0 +1,117 @@
+<log->
+// Differential test: the interpreter and the --bare compiler (hosted runtime) must print the same.
+Var:i32:i("Value;0")
+Var:i32:acc("Value;0")
+Var:u8:small("Value;250")
+Var:u16:mid("Value;65530")
+Var:u32:big("Value;4294967290")
+Var:i32:neg("Value;2147483640")
+Var:f32:fl("Value;0.5")
+Var:f64:d("Value;7")
+Var:str:name("Text;Log-")
+Var:i32:arr("List;5,3,8,1")
+Var:i32:sq("Size;6","Fill;0")
+
+Def:fact(n)
+{
+ If(n<=1)
+ {
+  Return("Value;1")
+ }
+ Var:f64:r("Value;0")
+ Call:fact(n-1)("Into;r")
+ Return("Value;n*r")
+}
+Def:fib(n)
+{
+ If(n<2)
+ {
+  Return("Value;n")
+ }
+ Var:f64:a("Value;0")
+ Var:f64:b("Value;0")
+ Call:fib(n-1)("Into;a")
+ Call:fib(n-2)("Into;b")
+ Return("Value;a+b")
+}
+Def:bump()
+{
+ Set:acc("Value;acc+1")
+}
+
+Var:f64:r1("Value;0")
+Var:f64:r2("Value;0")
+Call:fact(6)("Into;r1")
+Call:fib(15)("Into;r2")
+Print("fact(6)={r1} fib(15)={r2}")
+Set:small("Value;small+10")
+Set:mid("Value;mid+10")
+Set:big("Value;big+10")
+Set:neg("Value;neg+10")
+Print("wrap: {small} {mid} {big} {neg}")
+Print("f32={fl} d/2={d/2} mod={d%4} pow={2**10}")
+For:i(0,6)
+{
+ Set:sq("Index;i","Value;i*i")
+}
+Print("sq: {sq[0]} {sq[1]} {sq[2]} {sq[3]} {sq[4]} {sq[5]} len={sq.length}")
+Print("arr: {arr[0]},{arr[1]},{arr[2]},{arr[3]}")
+Set:i("Value;0")
+While(i<20)
+{
+ Set:i("Value;i+1")
+ If(i%2==0)
+ {
+  Continue
+ }
+ If(i>13)
+ {
+  Break
+ }
+ Call:bump()
+}
+Print("odd count={acc} last={i}")
+Repeat(3)
+{
+ Call:bump()
+}
+Print("acc={acc}")
+For:i(10,0,-3)
+{
+ Print("down {i}")
+}
+Switch(acc)
+{
+ Case(1,2,3)
+ {
+  Print("low")
+ }
+ Case(10)
+ {
+  Print("ten")
+ }
+ Default
+ {
+  Print("other {acc}")
+ }
+}
+If(name=='Log-')
+{
+ Print("name ok {name}")
+}
+Print("bits: {5&3} {5|3} {5^3} {1<<4} {-16>>2} {-1>>>28} {~5}")
+Print("math: {Math.floor(2.7)} {Math.ceil(2.1)} {Math.abs(-4)} {Math.min(3,9)} {Math.max(3,9)} {Math.sqrt(144)} {Math.round(2.5)} {Math.trunc(-2.7)}")
+Print("cond: {i>5 && acc<100} {i<5 || acc==0} {!0} {i>3 ? 100 : 200}")
+Var:f64:p("Value;0")
+Ram:Alloc("Size;16","Into;p")
+Ram:Write("Addr;p","Value;305419896","Size;4")
+Ram:Write("Addr;p+4","Value;258","Size;2")
+Var:u32:rd("Value;0")
+Var:u16:rd2("Value;0")
+Var:u8:rd3("Value;0")
+Ram:Read("Addr;p","Size;4","Into;rd")
+Ram:Read("Addr;p+4","Size;2","Into;rd2")
+Ram:Read("Addr;p+4","Size;1","Into;rd3")
+Print("ram: {rd} {rd2} {rd3}")
+Ram:Free("Addr;p")
+Print("done")

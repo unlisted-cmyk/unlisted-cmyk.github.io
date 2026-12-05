@@ -1,0 +1,49 @@
+<log+>
+// LogOS boot program. The Log interpreter is /init (PID 1): the kernel starts it and it runs this file.
+// Edit it freely: this is where a Log operating system begins.
+Var:u("Value;0")
+Var:r("Value;0")
+Var:h("Value;0")
+Var:ok("Value;0")
+Print("")
+Print("  LogOS - an operating system written in Log")
+Os:Uname("Into;u")
+Print("  kernel {u.release} on {u.machine}")
+Os:Info("Into;h")
+Print("  ram {h.ram_total} bytes, init={h.init}")
+
+// network: QEMU's default user network (also what most VMs use); real networks need DHCP (not included yet)
+Try
+{
+ Os:Ip("If;eth0";"Addr;10.0.2.15";"Mask;255.255.255.0";"Gw;10.0.2.2";"Dns;10.0.2.3")
+ Print("  network: eth0 = 10.0.2.15")
+}
+Catch
+{
+ Print("  network: no eth0 (continuing without network)")
+}
+
+// optional data disk: a second disk (/dev/vdb or /dev/sdb) formatted ext4 is mounted on /data
+Try
+{
+ Os:Mount("Src;/dev/vdb";"Target;/data";"Type;ext4";"Mkdir;1")
+ Print("  disk: /dev/vdb mounted on /data")
+}
+Catch
+{
+ Print("  disk: no data disk")
+}
+
+// graphical desktop if there is a screen (framebuffer); otherwise a text shell
+Os:Run("Shell;test -e /dev/fb0";"Into;r")
+If(r.ok)
+{
+ Print("  starting the desktop...")
+ Exec("File;/apps/desktop.log+")
+}
+Else
+{
+ Print("  no framebuffer: starting the text shell")
+ Exec("File;/apps/shell.log+")
+}
+Print("  the desktop ended")

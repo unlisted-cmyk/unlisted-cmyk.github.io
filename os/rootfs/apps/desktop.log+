@@ -1,0 +1,275 @@
+<log+>
+// LogOS desktop: a tiny window manager written in Log+ (wallpaper, taskbar, draggable windows, terminal, files, about)
+Screen:Resolution("Set;800;600")
+Var:tick("Value;0")
+Var:drag("Value;-1")
+Var:dx("Value;0")
+Var:dy("Value;0")
+Var:focus("Value;0")
+Var:cmd("Value;''")
+Var:wx("Value;[40,300,200]")
+Var:wy("Value;[40,90,300]")
+Var:ww("Value;[420,300,260]")
+Var:wh("Value;[260,220,120]")
+Var:wopen("Value;[1,1,1]")
+Var:order("Value;[2,1,0]")
+Var:tlines("Value;['LogOS terminal. Type a command and press Enter.']")
+Var:flist("Value;[]")
+Var:ttl("Value;['Terminal','Files','About LogOS']")
+
+Def:Titlebar(i)
+{
+ Var:f("Value;0")
+ Set:f("Value;focus==i")
+ If(f)
+ {
+  Screen:Rect(wx[i],wy[i],ww[i],20)("Color;#2d6cdf")
+ }
+ Else
+ {
+  Screen:Rect(wx[i],wy[i],ww[i],20)("Color;#5a6270")
+ }
+ Screen:Text(wx[i]+6,wy[i]+2)("Text;{ttl[i]}";"Color;white")
+ Screen:Rect(wx[i]+ww[i]-18,wy[i]+2,16,16)("Color;#c0392b")
+ Screen:Text(wx[i]+ww[i]-14,wy[i]+2)("Text;x";"Color;white")
+}
+
+Def:DrawWin(i)
+{
+ If(wopen[i]==0)
+ {
+  Return("Value;0")
+ }
+ Screen:Rect(wx[i],wy[i],ww[i],wh[i])("Color;#1b1f27")
+ Call:Titlebar(i)
+ If(i==0)
+ {
+  Var:n("Value;tlines.length")
+  Var:k("Value;0")
+  Set:k("Value;max(0,n-11)")
+  Var:row("Value;0")
+  For:j(k,n)
+  {
+   Screen:Text(wx[0]+6,wy[0]+26+row*16)("Text;{tlines[j]}";"Color;#9cf29c")
+   Set:row("Value;row+1")
+  }
+  Screen:Text(wx[0]+6,wy[0]+wh[0]-18)("Text;> {cmd}_";"Color;white")
+ }
+ If(i==1)
+ {
+  Var:m("Value;flist.length")
+  For:j(0,m)
+  {
+   If(j<12)
+   {
+    Screen:Text(wx[1]+8,wy[1]+26+j*16)("Text;{flist[j]}";"Color;#f1c40f")
+   }
+  }
+ }
+ If(i==2)
+ {
+  Screen:Text(wx[2]+8,wy[2]+30)("Text;LogOS - written in Log";"Color;white")
+  Screen:Text(wx[2]+8,wy[2]+50)("Text;PID 1 is the Log interpreter";"Color;#aaaaaa")
+  Screen:Text(wx[2]+8,wy[2]+70)("Text;ticks: {tick}";"Color;#aaaaaa")
+ }
+}
+
+Def:Draw()
+{
+ Screen:Clear("Color;#16324f")
+ Screen:Rect(0,0,800,600)("Color;#16324f")
+ Screen:Circle(650,150,90)("Color;#1d4f7a")
+ For:j(0,3)
+ {
+  Call:DrawWin(order[j])
+ }
+ Screen:Rect(0,576,800,24)("Color;#10151c")
+ Screen:Text(8,580)("Text;LogOS";"Color;#2d9cdb")
+ Screen:Text(74,580)("Text;Terminal";"Color;white")
+ Screen:Text(154,580)("Text;Files";"Color;white")
+ Screen:Text(234,580)("Text;About";"Color;white")
+ Screen:Text(700,580)("Text;t={tick}";"Color;white")
+}
+
+Def:Raise(i)
+{
+ Var:o("Value;[]")
+ For:j(0,3)
+ {
+  If(order[j]!=i)
+  {
+   Push:o(order[j])
+  }
+ }
+ Push:o(i)
+ Set:order("Value;o")
+ Set:focus("Value;i")
+}
+
+Def:SetPos(i,nx,ny)
+{
+ Var:a("Value;[]")
+ Var:b("Value;[]")
+ For:j(0,3)
+ {
+  If(j==i)
+  {
+   Push:a(nx)
+   Push:b(ny)
+  }
+  Else
+  {
+   Push:a(wx[j])
+   Push:b(wy[j])
+  }
+ }
+ Set:wx("Value;a")
+ Set:wy("Value;b")
+}
+
+Def:SetOpen(i,v)
+{
+ Var:a("Value;[]")
+ For:j(0,3)
+ {
+  If(j==i)
+  {
+   Push:a(v)
+  }
+  Else
+  {
+   Push:a(wopen[j])
+  }
+ }
+ Set:wopen("Value;a")
+}
+
+Def:Files()
+{
+ Host:List("Mark;1";"Into;flist")
+}
+
+Def:Run()
+{
+ Var:r("Value;0")
+ Push:tlines("Value;'> '+cmd")
+ Os:Run("Shell;{cmd}";"Timeout;5000";"Merge;1";"Into;r")
+ Var:o("Value;[]")
+ Split:o("Value;r.out";"By;\n")
+ For:j(0,o.length)
+ {
+  Push:tlines("Value;o[j]")
+ }
+ Set:cmd("Value;''")
+}
+
+Def:Hit(x,y)
+{
+ Var:found("Value;-1")
+ For:j(0,3)
+ {
+  Var:i("Value;order[2-j]")
+  If(found<0)
+  {
+   If(wopen[i]==1)
+   {
+    If(x>=wx[i])
+    {
+     If(x<wx[i]+ww[i])
+     {
+      If(y>=wy[i])
+      {
+       If(y<wy[i]+wh[i])
+       {
+        Set:found("Value;i")
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+ Return("Value;found")
+}
+
+Call:Files()
+Call:Draw()
+
+On:Mouse("down")
+{
+ Var:h("Value;0")
+ Call:Hit(mx,my)("Into;h")
+ If(h>=0)
+ {
+  Call:Raise(h)
+  If(my<wy[h]+20)
+  {
+   If(mx>wx[h]+ww[h]-20)
+   {
+    Call:SetOpen(h,0)
+   }
+   Else
+   {
+    Set:drag("Value;h")
+    Set:dx("Value;mx-wx[h]")
+    Set:dy("Value;my-wy[h]")
+   }
+  }
+ }
+ If(h<0)
+ {
+  If(my>=576)
+  {
+   Var:b("Value;floor((mx-70)/80)")
+   If(b>=0)
+   {
+    If(b<3)
+    {
+     Call:SetOpen(b,1)
+     Call:Raise(b)
+    }
+   }
+  }
+ }
+ Call:Draw()
+}
+On:Mouse("move")
+{
+ If(drag>=0)
+ {
+  Call:SetPos(drag,mx-dx,my-dy)
+  Call:Draw()
+ }
+}
+On:Mouse("up")
+{
+ Set:drag("Value;-1")
+}
+On:Key("Down")
+{
+ If(focus==0)
+ {
+  If(key=='Enter')
+  {
+   Call:Run()
+  }
+  ElseIf(key=='Backspace')
+  {
+   Set:cmd("Value;cmd.slice(0,max(0,cmd.length-1))")
+  }
+  ElseIf(key.length==1)
+  {
+   Set:cmd("Value;cmd+key")
+  }
+  Call:Draw()
+ }
+}
+Task:clock
+{
+ Loop
+ {
+  Wait("ms;1000")
+  Set:tick("Value;tick+1")
+  Call:Draw()
+ }
+}

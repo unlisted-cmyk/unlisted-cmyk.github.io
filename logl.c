@@ -784,7 +784,7 @@ static Val eval(Node *n, Scope *sc){
 }
 
 /* ---------------------------------------------------------------- sentencias */
-#define KWLIST X(use) X(print) X(var) X(set) X(repeat) X(for) X(if) X(wait) X(screen) X(display) X(reg) X(pin) X(on) X(loop) X(setup) X(expect) X(sound) X(serial) X(else) X(while) X(break) X(continue) X(input) X(ui) X(store) X(g3d) X(push) X(pop) X(remove) X(insert) X(sort) X(shuffle) X(split) X(each) X(def) X(call) X(return) X(elseif) X(console) X(mem) X(disk) X(exec) X(panic) X(stop) X(task) X(spawn) X(kill) X(join) X(import) X(try) X(lock) X(unlock) X(send) X(recv) X(yield) X(assert) X(sys) X(proc) X(surface) X(host) X(port) X(graphics3d) X(dyn2d) X(ram) X(cpu) X(irq) X(pci) X(dev) X(admin) X(catch) X(switch) X(case) X(default) X(i2c) X(spi) X(uart) X(watchdog) X(net) X(http) X(mqtt)
+#define KWLIST X(use) X(print) X(var) X(set) X(repeat) X(for) X(if) X(wait) X(screen) X(display) X(reg) X(pin) X(on) X(loop) X(setup) X(expect) X(sound) X(serial) X(else) X(while) X(break) X(continue) X(input) X(ui) X(store) X(g3d) X(push) X(pop) X(remove) X(insert) X(sort) X(shuffle) X(split) X(each) X(def) X(call) X(return) X(elseif) X(console) X(mem) X(disk) X(exec) X(panic) X(stop) X(task) X(spawn) X(kill) X(join) X(import) X(try) X(lock) X(unlock) X(send) X(recv) X(yield) X(assert) X(sys) X(proc) X(surface) X(host) X(port) X(graphics3d) X(dyn2d) X(ram) X(cpu) X(irq) X(pci) X(dev) X(admin) X(catch) X(switch) X(case) X(default) X(i2c) X(spi) X(uart) X(watchdog) X(net) X(http) X(mqtt) X(os) X(lib)
 enum {
 #define X(n) K_##n,
 KWLIST
@@ -1225,9 +1225,9 @@ enum { EV_KEY, EV_MOUSE, EV_CANVAS, EV_START, EV_UI, EV_PIN, EV_NET };
 typedef struct { int kind; char sub[16]; char id[64]; SL *body; Scope *sc; } EvH;
 typedef struct { int kind; char sub[16]; char id[64]; char key[64]; char val[256]; double mx, my; int btn, isnum; char *big; int blen; } Ev;   /* big: malloc'd payload (network data), freed after the handlers ran */
 static struct {
-  char *root_dir, *png, *path; char *argv0; int nowin, nobrowser, forcewin, winmode, nwforce, port, nstdin; int nowait, show_end, autowin, ansi, hw, showfirst, tid, pid;
+  char *root_dir, *png, *path; char *argv0; int nowin, nobrowser, kiosk, forcewin, winmode, nwforce, port, nstdin; int nowait, show_end, autowin, ansi, hw, showfirst, tid, pid;
   volatile int stop; volatile sig_atomic_t gotint;
-  FB *fb; Scope *root; unsigned char *MEM; size_t memsz; int allowraw, allow_disk, allow_pins, allow_net, fakegpio, npinh, evthread; int pins[64];
+  FB *fb; Scope *root; unsigned char *MEM; size_t memsz; int allowraw, allow_disk, allow_pins, allow_net, allow_os, allow_ffi, fakegpio, npinh, evthread; int pins[64];
   Val vd; char *vdpath, *stpath; double t0;
   struct { char *id; FB *fb; } surf[64]; int nsurf;
   Val queues, locks;
@@ -1364,7 +1364,7 @@ static void start_task(const char *name, SL *body, Scope *sc, int proc, int ever
   Task *t = calloc(1, sizeof *t); t->name = xs(name); t->on = 1; t->proc = proc; t->every = every; t->body = body; t->sc = sc;
   if(S.ntasks == S.ctasks){ S.ctasks = S.ctasks ? S.ctasks * 2 : 16; S.tasks = xr(S.tasks, S.ctasks * sizeof(Task *)); }
   S.tasks[S.ntasks++] = t; nthreads++;
-  pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_attr_setstacksize(&at, (size_t)8 << 20);
   if(pthread_create(&th, &at, task_main, t)){ t->on = 0; nthreads--; lerr("Could not create thread"); }
 }
 static void killproc(int pid){ for(int i = 0; i < S.ntasks; i++) if(S.tasks[i]->proc == pid) S.tasks[i]->stop = 1; }
@@ -1799,7 +1799,7 @@ static void do_irq(Stmt *x){
     int ms = (int)od(x, "ms", 0);
     if(ms <= 0){ IRQ.tmr[n] = 0; return; }
     int was = IRQ.tmr[n]; IRQ.tmr[n] = ms;
-    if(!was){ pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_create(&th, &at, irq_tmr, (void *)(intptr_t)n); }
+    if(!was){ pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_attr_setstacksize(&at, (size_t)8 << 20); pthread_create(&th, &at, irq_tmr, (void *)(intptr_t)n); }
   } else if(!strcmp(op, "signal")){
 #ifndef _WIN32
     const char *sg = og(x, "sig"); if(!sg) lerr("Irq:Signal needs Sig (USR1, USR2, HUP or ALRM)");
@@ -2046,6 +2046,17 @@ static void do_import(Stmt *x, Scope *sc){
   else { const char *b = strrchr(f, '/'); b = b ? b + 1 : f; snprintf(alb, sizeof alb, "%s", b); char *d = strrchr(alb, '.'); if(d) *d = 0; for(char *c = alb; *c; c++) if(!isalnum((unsigned char)*c) && *c != '_') *c = '_'; }
   if(!(isalpha((unsigned char)alb[0]) || alb[0] == '_')) lerr("Import: invalid alias: %s", alb);
   for(char *c = alb; *c; c++) if(!isalnum((unsigned char)*c) && *c != '_') lerr("Import: invalid alias: %s", alb);
+  if(!strcmp(fr, "host")){   /* v2.3: if it is not next to the program, search LOGL_PATH (dirs separated by : or ;) and <folder of logl>/lib */
+    char *pp = pjoin(S.root_dir, f); struct stat st0; int found = !stat(pp, &st0); free(pp);
+    if(!found){
+      Buf dirs = {0}; const char *lp = getenv("LOGL_PATH"); if(lp){ bs(&dirs, lp); bc(&dirs, ':'); }
+      { char *ed = pdirname(S.argv0 ? S.argv0 : ""); char *l = pjoin(*ed ? ed : ".", "lib"); bs(&dirs, l); free(l); free(ed); }
+      char *all = btake(&dirs), *sv = NULL;
+      for(char *d = strtok_r(all, ":;", &sv); d && !found; d = strtok_r(NULL, ":;", &sv)){ char dd[4200]; if(d[0] != '/' && d[0] != '\\' && d[1] != ':'){ char cw[4096]; if(getcwd(cw, sizeof cw)) snprintf(dd, sizeof dd, "%s/%s", cw, d); else snprintf(dd, sizeof dd, "%s", d); } else snprintf(dd, sizeof dd, "%s", d);
+        char *j2 = pjoin(dd, x->q.v[0]), *alt = normpath(j2); free(j2); struct stat s2; if(!stat(alt, &s2) && S_ISREG(s2.st_mode)){ free(f); f = alt; found = 1; } else free(alt); }
+      free(all);
+    }
+  }
   Mod *m = NULL; for(int i = 0; i < S.nmods; i++) if(!strcmp(S.mods[i].file, f)) m = &S.mods[i];
   if(!m){
     SL *nodes = load(f, fr); if(S.nmods >= 64) lerr("Too many modules");
@@ -2209,6 +2220,396 @@ static void do_disk(Stmt *x){
   else lerr("Disk: use List, Read, Exists, Size, Usage, Write, Append, Delete, Rename, Copy or Format");
   free(f);
 }
+/*OS-BEGIN*/
+/* ================================================================ v2.3 Os: operating-system layer (processes with pipes, mount, power, network, hostname ...)
+ * Needs --allow-os (implied by --allow-all and --init). POSIX only; the system calls (Mount, Reboot, Ip ...) are Linux only. */
+static int opt_int(Stmt *x, const char *k, int d);
+static void repl(const char *lang);
+#ifdef _WIN32
+static int os_kiosk(void){ return 0; }
+#endif
+#ifndef _WIN32
+#include <poll.h>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <sys/utsname.h>
+#ifdef __linux__
+#include <sys/mount.h>
+#include <sys/reboot.h>
+#include <sys/sysinfo.h>
+#include <sys/ioctl.h>
+#include <net/if.h>
+#include <net/route.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/sysmacros.h>
+#endif
+extern char **environ;
+typedef struct { char *id; pid_t pid; int in, out, err, done, code, sig; } OP;
+static OP OPT[64]; static int OSN; static pthread_mutex_t OPM = PTHREAD_MUTEX_INITIALIZER; static int os_initmode;
+static volatile sig_atomic_t os_pw;   /* 1 reboot, 2 halt, 3 poweroff: asked with a signal (Ctrl+Alt+Del, SIGUSR1/2); done by the reaper thread */
+static void os_pw_sig(int sg){ os_pw = sg == SIGUSR1 ? 2 : sg == SIGUSR2 ? 3 : 1; }
+static int os_kiosk(void){ return os_initmode; }
+static void os_perm(const char *who){ need_perm(S.allow_os, who, "--allow-os"); }
+static char **os_split(const char *s, int *n){   /* shell-like split: spaces, "double" and 'single' quotes, backslash */
+  char **v = NULL; int c = 0, cap = 0; const char *p = s;
+  for(;;){
+    while(*p == ' ' || *p == '\t' || *p == '\n') p++;
+    if(!*p) break;
+    Buf b = {0}; int q = 0;
+    while(*p && (q || (*p != ' ' && *p != '\t' && *p != '\n'))){
+      if(q){ if(*p == q) q = 0; else if(*p == '\\' && q == '"' && p[1]){ bc(&b, *++p); } else bc(&b, *p); }
+      else if(*p == '"' || *p == '\'') q = *p;
+      else if(*p == '\\' && p[1]) bc(&b, *++p);
+      else bc(&b, *p);
+      p++;
+    }
+    if(c + 2 > cap){ cap = cap ? cap * 2 : 8; v = xr(v, (size_t)cap * sizeof *v); }
+    v[c++] = btake(&b);
+  }
+  if(!v) v = xm(sizeof *v); v[c] = NULL; *n = c; return v;
+}
+static void os_free_argv(char **v){ if(v){ for(int i = 0; v[i]; i++) free(v[i]); free(v); } }
+static int os_find(const char *id){ for(int i = 0; i < OSN; i++) if(OPT[i].id && !strcmp(OPT[i].id, id)) return i; return -1; }
+/* collects pid status: from the reaper (init) or with waitpid; returns 1 when the process has finished */
+static int os_poll_done(OP *o){
+  if(o->done) return 1;
+  int st; pid_t r = waitpid(o->pid, &st, WNOHANG);
+  if(r == o->pid){ o->done = 1; o->code = WIFEXITED(st) ? WEXITSTATUS(st) : -1; o->sig = WIFSIGNALED(st) ? WTERMSIG(st) : 0; if(o->sig) o->code = 128 + o->sig; return 1; }
+  if(r < 0 && errno == ECHILD && !o->done && !os_initmode){ o->done = 1; o->code = -1; }
+  return o->done;
+}
+/* In init mode a thread reaps every child (adopted orphans too) and records the status of the ones we started. */
+static void *os_reaper(void *a){
+  (void)a;
+  for(;;){
+#ifdef __linux__
+    if(os_pw){ int c = os_pw; fflush(stdout); sync(); reboot(c == 2 ? RB_HALT_SYSTEM : c == 3 ? RB_POWER_OFF : RB_AUTOBOOT); os_pw = 0; }
+#endif
+    int st; pid_t p = waitpid(-1, &st, WNOHANG);
+    if(p > 0){
+      pthread_mutex_lock(&OPM);
+      for(int i = 0; i < OSN; i++) if(OPT[i].id && OPT[i].pid == p && !OPT[i].done){ OPT[i].done = 1; OPT[i].code = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0); OPT[i].sig = WIFSIGNALED(st) ? WTERMSIG(st) : 0; }
+      pthread_mutex_unlock(&OPM);
+    } else usleep(p == 0 ? 50000 : 200000);
+  }
+  return NULL;
+}
+static void os_start_reaper(void){ pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_attr_setstacksize(&at, 256 << 10); pthread_create(&th, &at, os_reaper, NULL); }
+static void os_setnb(int fd){ int f = fcntl(fd, F_GETFL); if(f >= 0) fcntl(fd, F_SETFL, f | O_NONBLOCK); }
+/* starts the process; pipes: bit0 = stdin, bit1 = stdout, bit2 = stderr (separate), merge = stderr into stdout. Returns pid or -1 (error text in err) */
+static pid_t os_launch(char **argv, char **envp, const char *dir, int pipes, int merge, int *fin, int *fout, int *ferr, char *err, size_t en){
+  int pi[2] = {-1, -1}, po[2] = {-1, -1}, pe[2] = {-1, -1}, px[2];
+  if((pipes & 1) && pipe(pi)) goto fail; if((pipes & 2) && pipe(po)) goto fail; if((pipes & 4) && !merge && pipe(pe)) goto fail; if(pipe(px)) goto fail;
+  fcntl(px[1], F_SETFD, FD_CLOEXEC);
+  fflush(stdout); fflush(stderr);
+  pid_t pid = fork(); if(pid < 0) goto fail;
+  if(pid == 0){
+    setpgid(0, 0); signal(SIGPIPE, SIG_DFL); signal(SIGINT, SIG_DFL); signal(SIGTERM, SIG_DFL); signal(SIGCHLD, SIG_DFL);
+    if(pipes & 1){ dup2(pi[0], 0); } else if(pipes & 2 || pipes & 4){ int nul = open("/dev/null", O_RDONLY); if(nul >= 0){ dup2(nul, 0); close(nul); } }
+    if(pipes & 2) dup2(po[1], 1); if(merge && (pipes & 2)) dup2(po[1], 2); else if(pipes & 4) dup2(pe[1], 2);
+    for(int fd = 3; fd < 1024; fd++) if(fd != px[1]) close(fd);
+    if(dir && *dir && chdir(dir)){ int e = errno; (void)!write(px[1], &e, sizeof e); _exit(127); }
+    environ = envp; execvp(argv[0], argv); int e = errno; (void)!write(px[1], &e, sizeof e); _exit(127);
+  }
+  close(px[1]); if(pi[0] >= 0) close(pi[0]); if(po[1] >= 0) close(po[1]); if(pe[1] >= 0) close(pe[1]);
+  { int e = 0; ssize_t r; do r = read(px[0], &e, sizeof e); while(r < 0 && errno == EINTR); close(px[0]);
+    if(r == (ssize_t)sizeof e){ waitpid(pid, NULL, 0); snprintf(err, en, "%s: %s", argv[0], strerror(e)); if(pi[1] >= 0) close(pi[1]); if(po[0] >= 0) close(po[0]); if(pe[0] >= 0) close(pe[0]); return -1; } }
+  *fin = pi[1]; *fout = po[0]; *ferr = pe[0]; if(*fin >= 0) fcntl(*fin, F_SETFD, FD_CLOEXEC); if(*fout >= 0) fcntl(*fout, F_SETFD, FD_CLOEXEC); if(*ferr >= 0) fcntl(*ferr, F_SETFD, FD_CLOEXEC); return pid;
+fail: snprintf(err, en, "%s", strerror(errno)); return -1;
+}
+/* argv/env from the statement: Cmd;prog  Args;"a b 'c d'"  Arg;x (repeatable, exact)  Env;K=V (repeatable)  Shell;line (runs through /bin/sh -c) */
+static char **os_argv(Stmt *x){
+  char **av = NULL; int n = 0, cap = 0; const char *sh = og(x, "shell"), *cm = og(x, "cmd");
+  #define OPUSH(s) do{ if(n + 2 > cap){ cap = cap ? cap * 2 : 8; av = xr(av, (size_t)cap * sizeof *av); } av[n++] = (s); av[n] = NULL; }while(0)
+  if(sh){ OPUSH(xs("/bin/sh")); OPUSH(xs("-c")); OPUSH(fm(sh)); return av; }
+  if(!cm) lerr("Os: missing Cmd (or Shell)");
+  { char *c = fm(cm); int k; char **sp = os_split(c, &k); free(c); if(k == 0){ os_free_argv(sp); lerr("Os: empty Cmd"); } if(k > 1 && !og(x, "args")){ for(int i = 0; i < k; i++) OPUSH(sp[i]); free(sp); }   /* "Cmd;ls -l /" also works */
+    else { OPUSH(sp[0]); for(int i = 1; i < k; i++) free(sp[i]); free(sp); } }
+  { const char *a = og(x, "args"); if(a){ char *t = fm(a); int k; char **sp = os_split(t, &k); free(t); for(int i = 0; i < k; i++) OPUSH(sp[i]); free(sp); } }
+  for(int i = 0; i < x->no; i++) if(!strcasecmp(x->o[i].v[0], "arg")) OPUSH(fm(x->ov[i]));
+  return av;
+}
+static char **os_envp(Stmt *x){
+  int n = 0; for(char **e = environ; e && *e; e++) n++;
+  int extra = 0; for(int i = 0; i < x->no; i++) if(!strcasecmp(x->o[i].v[0], "env")) extra++;
+  char **v = xm((size_t)(n + extra + 1) * sizeof *v); int c = 0; for(int i = 0; i < n; i++) v[c++] = xs(environ[i]);
+  for(int i = 0; i < x->no; i++) if(!strcasecmp(x->o[i].v[0], "env")){ char *kv = fm(x->ov[i]); char *eq = strchr(kv, '='); if(!eq){ free(kv); continue; } size_t kl = (size_t)(eq - kv);
+    for(int j = 0; j < c; j++) if(!strncmp(v[j], kv, kl) && v[j][kl] == '='){ free(v[j]); v[j] = v[--c]; break; } v[c++] = kv; }
+  v[c] = NULL; return v;
+}
+/* feeds stdin and collects stdout/stderr (the GIL must be released by the caller). returns 1 on timeout. */
+static int os_pump(int *fin, int *fo, int *fe, const char *in, size_t inl, Buf *ob, Buf *eb, int tmo, pid_t pid){
+  size_t sent = 0; double t0 = now(); int timedout = 0;
+  if(*fin >= 0){ os_setnb(*fin); if(!inl){ close(*fin); *fin = -1; } }
+  if(*fo >= 0) os_setnb(*fo); if(*fe >= 0) os_setnb(*fe);
+  signal(SIGPIPE, SIG_IGN);
+  while(*fin >= 0 || *fo >= 0 || *fe >= 0){
+    struct pollfd p[3]; int n = 0, wi = -1, oi = -1, ei = -1;
+    if(*fin >= 0){ wi = n; p[n].fd = *fin; p[n].events = POLLOUT; p[n++].revents = 0; }
+    if(*fo >= 0){ oi = n; p[n].fd = *fo; p[n].events = POLLIN; p[n++].revents = 0; }
+    if(*fe >= 0){ ei = n; p[n].fd = *fe; p[n].events = POLLIN; p[n++].revents = 0; }
+    int w = 100; if(tmo >= 0){ double left = tmo - (now() - t0) * 1000; if(left <= 0){ timedout = 1; break; } if(left < w) w = (int)left + 1; }
+    if(S.stop){ break; }
+    int r = poll(p, (nfds_t)n, w); if(r < 0 && errno != EINTR) break;
+    if(wi >= 0 && (p[wi].revents & (POLLOUT | POLLERR | POLLHUP))){ ssize_t k = write(*fin, in + sent, inl - sent); if(k > 0) sent += (size_t)k; if((k < 0 && errno != EAGAIN && errno != EINTR) || sent >= inl){ close(*fin); *fin = -1; } }
+    char tmp[8192];
+    if(oi >= 0 && (p[oi].revents & (POLLIN | POLLHUP | POLLERR))){ ssize_t k = read(*fo, tmp, sizeof tmp); if(k > 0){ for(ssize_t i = 0; i < k; i++) bc(ob, tmp[i]); } else if(k == 0 || (errno != EAGAIN && errno != EINTR)){ close(*fo); *fo = -1; } }
+    if(ei >= 0 && (p[ei].revents & (POLLIN | POLLHUP | POLLERR))){ ssize_t k = read(*fe, tmp, sizeof tmp); if(k > 0){ for(ssize_t i = 0; i < k; i++) bc(eb, tmp[i]); } else if(k == 0 || (errno != EAGAIN && errno != EINTR)){ close(*fe); *fe = -1; } }
+  }
+  (void)pid; return timedout;
+}
+static int os_sigfrom(const char *s){
+  if(!s || !*s) return SIGTERM; if(isdigit((unsigned char)*s)) return atoi(s); if(!strncasecmp(s, "sig", 3)) s += 3;
+  static const struct { const char *n; int s; } T[] = { {"TERM", SIGTERM}, {"KILL", SIGKILL}, {"INT", SIGINT}, {"HUP", SIGHUP}, {"USR1", SIGUSR1}, {"USR2", SIGUSR2}, {"STOP", SIGSTOP}, {"CONT", SIGCONT}, {"QUIT", SIGQUIT}, {NULL, 0} };
+  for(int i = 0; T[i].n; i++) if(!strcasecmp(s, T[i].n)) return T[i].s; lerr("Os:Kill: unknown signal: %s", s);
+}
+#ifdef __linux__
+static unsigned long os_mflags(const char *o, char *data, size_t dn){
+  unsigned long f = 0; data[0] = 0; char *t = xs(o), *sv = NULL;
+  for(char *p = strtok_r(t, ",", &sv); p; p = strtok_r(NULL, ",", &sv)){
+    if(!strcmp(p, "ro")) f |= MS_RDONLY; else if(!strcmp(p, "rw")) f &= ~(unsigned long)MS_RDONLY; else if(!strcmp(p, "nosuid")) f |= MS_NOSUID; else if(!strcmp(p, "nodev")) f |= MS_NODEV; else if(!strcmp(p, "noexec")) f |= MS_NOEXEC;
+    else if(!strcmp(p, "sync")) f |= MS_SYNCHRONOUS; else if(!strcmp(p, "remount")) f |= MS_REMOUNT; else if(!strcmp(p, "bind")) f |= MS_BIND; else if(!strcmp(p, "noatime")) f |= MS_NOATIME; else if(!strcmp(p, "relatime")) f |= MS_RELATIME; else if(!strcmp(p, "rec")) f |= MS_REC;
+    else { if(data[0]) strncat(data, ",", dn - strlen(data) - 1); strncat(data, p, dn - strlen(data) - 1); }
+  }
+  free(t); return f;
+}
+static void os_addr(struct sockaddr *sa, const char *ip, const char *who){ struct sockaddr_in *a = (struct sockaddr_in *)sa; memset(a, 0, sizeof *a); a->sin_family = AF_INET; if(inet_pton(AF_INET, ip, &a->sin_addr) != 1) lerr("%s: bad IPv4 address: %s", who, ip); }
+static void os_power(int cmd, Stmt *x){
+  if(getpid() != 1 && !(og(x, "force") && evi(og(x, "force")))) lerr("Os:%s: this program is not the system's init (PID 1), so this would shut down the whole computer. Add \"Force;1\" if you really want that", hw_(x, 1));
+  fflush(stdout); fflush(stderr); sync();
+  if(reboot(cmd) < 0) lerr("Os: the system refused (%s) - are you root / is this the real init?", strerror(errno));
+}
+#endif
+static void do_os(Stmt *x){
+  const char *w = hw_(x, 1); os_perm("Os");
+  if(!strcasecmp(w, "run") || !strcasecmp(w, "spawn")){
+    int spawn = !strcasecmp(w, "spawn"); char **av = os_argv(x), **ev_ = os_envp(x); const char *d = og(x, "dir"); char *dir = d ? fm(d) : NULL; const char *tmo_ = og(x, "timeout"); int tmo = tmo_ ? (int)evd(tmo_) : -1;
+    int merge = og(x, "merge") && evi(og(x, "merge")); const char *ino = og(x, "in"); char *inp = ino ? fm(ino) : xs(""); const char *ido = og(x, "id"); char *id = ido ? fm(ido) : NULL;
+    int fin, fo, fe; char er[300]; er[0] = 0;
+    if(spawn){ if(!id || !*id){ os_free_argv(av); os_free_argv(ev_); free(dir); free(inp); free(id); lerr("Os:Spawn needs an Id"); } pthread_mutex_lock(&OPM); int dup = os_find(id) >= 0 && !OPT[os_find(id)].done; pthread_mutex_unlock(&OPM); if(dup){ os_free_argv(av); os_free_argv(ev_); free(dir); free(inp); lerr("Os:Spawn: the Id %s is already running", id); } }
+    pid_t pid = os_launch(av, ev_, dir, spawn ? 7 : 7, merge, &fin, &fo, &fe, er, sizeof er);
+    os_free_argv(av); os_free_argv(ev_); free(dir);
+    if(pid < 0){ free(inp); free(id); lerr("Os:%s: %s", spawn ? "Spawn" : "Run", er); }
+    if(spawn){
+      pthread_mutex_lock(&OPM); int k = os_find(id); if(k >= 0){ OP *o = &OPT[k]; if(o->in >= 0) close(o->in); if(o->out >= 0) close(o->out); if(o->err >= 0) close(o->err); free(o->id); o->id = NULL; }
+      k = -1; for(int i = 0; i < OSN; i++) if(!OPT[i].id){ k = i; break; } if(k < 0 && OSN < 64) k = OSN++;
+      if(k < 0){ pthread_mutex_unlock(&OPM); kill(-pid, SIGKILL); free(inp); free(id); lerr("Os:Spawn: too many processes"); }
+      OPT[k].id = id; OPT[k].pid = pid; OPT[k].in = fin; OPT[k].out = fo; OPT[k].err = fe; OPT[k].done = 0; OPT[k].code = 0; OPT[k].sig = 0; pthread_mutex_unlock(&OPM);
+      os_setnb(fo); if(fe >= 0) os_setnb(fe);
+      if(*inp){ (void)!write(fin, inp, strlen(inp)); } free(inp);
+      into(x, Vn(pid)); return;
+    }
+    Buf ob = {0}, eb = {0}; pthread_mutex_unlock(&GIL); int to = os_pump(&fin, &fo, &fe, inp, strlen(inp), &ob, &eb, tmo, pid);
+    if(to) kill(-pid, SIGKILL);
+    int st = 0; { double t0 = now(); for(;;){ pid_t r = waitpid(pid, &st, WNOHANG); if(r == pid) break; if(r < 0 && errno != EINTR) break; if(!to && tmo >= 0 && (now() - t0) * 1000 > tmo + 2000){ kill(-pid, SIGKILL); to = 1; } usleep(2000); } }
+    gil_lock(); if(fin >= 0) close(fin); if(fo >= 0) close(fo); if(fe >= 0) close(fe); free(inp); free(id);
+    Val r = Vd(); Dict *D = DP(r); int code = WIFEXITED(st) ? WEXITSTATUS(st) : (WIFSIGNALED(st) ? 128 + WTERMSIG(st) : -1);
+    dset(D, "code", Vn(code)); { char *s = btake(&ob); dset(D, "out", Vs(s)); free(s); } { char *s = btake(&eb); dset(D, "err", Vs(s)); free(s); } dset(D, "pid", Vn(pid)); dset(D, "timeout", Vb(to)); dset(D, "ok", Vb(code == 0 && !to));
+    into(x, r); return;
+  }
+  if(!strcasecmp(w, "write") || !strcasecmp(w, "read") || !strcasecmp(w, "wait") || !strcasecmp(w, "kill") || !strcasecmp(w, "alive") || !strcasecmp(w, "close") || !strcasecmp(w, "forget")){
+    const char *io = og(x, "id"); if(!io) lerr("Os:%s needs an Id", w); char *id = fm(io); pthread_mutex_lock(&OPM); int k = os_find(id); pthread_mutex_unlock(&OPM); if(k < 0){ char t[200]; snprintf(t, sizeof t, "%s", id); free(id); lerr("Os:%s: there is no process with Id %s", w, t); } free(id);
+    OP *o = &OPT[k];
+    if(!strcasecmp(w, "write")){
+      const char *to = og(x, "text"); char *t = fm(to ? to : ""); const char *nl = og(x, "nl"); size_t n = strlen(t), off = 0; if(o->in < 0){ free(t); lerr("Os:Write: stdin of the process is closed"); }
+      Buf b = {0}; for(size_t i = 0; i < n; i++) bc(&b, t[i]); if(nl && evi(nl)) bc(&b, '\n'); free(t); char *s = btake(&b); n = strlen(s);
+      pthread_mutex_unlock(&GIL); signal(SIGPIPE, SIG_IGN); int fl = fcntl(o->in, F_GETFL); fcntl(o->in, F_SETFL, fl & ~O_NONBLOCK);
+      while(off < n){ ssize_t r = write(o->in, s + off, n - off); if(r < 0){ if(errno == EINTR) continue; break; } off += (size_t)r; } gil_lock(); free(s);
+      if(off < n) lerr("Os:Write: the process closed its input"); return;
+    }
+    if(!strcasecmp(w, "close")){ if(o->in >= 0){ close(o->in); o->in = -1; } return; }
+    if(!strcasecmp(w, "read")){
+      into_need(x); const char *st = og(x, "stream"); int fd = st && !strcasecmp(st, "err") ? o->err : o->out; int tmo = opt_int(x, "timeout", 0), mx = opt_int(x, "max", 65536); Buf b = {0};
+      if(fd >= 0){
+        pthread_mutex_unlock(&GIL); double t0 = now(); char tmp[8192];
+        for(;;){
+          struct pollfd p = { fd, POLLIN, 0 }; int left = tmo - (int)((now() - t0) * 1000); if(left < 0) left = 0; int r = poll(&p, 1, left > 100 ? 100 : left);
+          if(r > 0){ ssize_t k = read(fd, tmp, sizeof tmp); if(k > 0){ for(ssize_t i = 0; i < k; i++) bc(&b, tmp[i]); if(b.n >= mx) break; tmo = 0; continue; } if(k == 0){ close(fd); if(fd == o->out) o->out = -1; else o->err = -1; break; } if(errno == EAGAIN || errno == EINTR) continue; break; }
+          if(tmo <= 0 || (now() - t0) * 1000 >= tmo || S.stop) break;
+        }
+        gil_lock();
+      }
+      char *s = btake(&b); into(x, Vs(s)); free(s); return;
+    }
+    if(!strcasecmp(w, "alive")){ into_need(x); pthread_mutex_lock(&OPM); int d = os_poll_done(o); pthread_mutex_unlock(&OPM); into(x, Vb(!d)); return; }
+    if(!strcasecmp(w, "kill")){ const char *sg = og(x, "sig"); char *s = sg ? fm(sg) : NULL; int sn = os_sigfrom(s); free(s); if(!o->done) kill(og(x, "group") && evi(og(x, "group")) ? -o->pid : o->pid, sn); return; }
+    if(!strcasecmp(w, "forget")){ pthread_mutex_lock(&OPM); if(o->in >= 0) close(o->in); if(o->out >= 0) close(o->out); if(o->err >= 0) close(o->err); o->in = o->out = o->err = -1; free(o->id); o->id = NULL; pthread_mutex_unlock(&OPM); return; }
+    /* wait */
+    int tmo = opt_int(x, "timeout", -1); double t0 = now(); int d;
+    pthread_mutex_unlock(&GIL); for(;;){ pthread_mutex_lock(&OPM); d = os_poll_done(o); pthread_mutex_unlock(&OPM); if(d || S.stop) break; if(tmo >= 0 && (now() - t0) * 1000 >= tmo) break; usleep(5000); } gil_lock();
+    if(og(x, "into")) into(x, Vn(d ? o->code : -1)); return;
+  }
+  if(!strcasecmp(w, "list")){
+    into_need(x); Val l = Vl(); pthread_mutex_lock(&OPM);
+    for(int i = 0; i < OSN; i++) if(OPT[i].id){ Val r = Vd(); Dict *D = DP(r); int d = os_poll_done(&OPT[i]); dset(D, "id", Vs(OPT[i].id)); dset(D, "pid", Vn(OPT[i].pid)); dset(D, "alive", Vb(!d)); dset(D, "code", Vn(d ? OPT[i].code : -1)); lpush(LP(l), r); }
+    pthread_mutex_unlock(&OPM); into(x, l); return;
+  }
+  if(!strcasecmp(w, "env")){
+    const char *no = og(x, "name"); if(!no) lerr("Os:Env needs Name"); char *nm = fm(no); const char *vo = og(x, "value");
+    if(vo){ char *v = fm(vo); setenv(nm, v, 1); free(v); } else { into_need(x); const char *g = getenv(nm); into(x, Vs(g ? g : "")); } free(nm); return;
+  }
+  if(!strcasecmp(w, "pid")){ into_need(x); into(x, Vn(getpid())); return; }
+  if(!strcasecmp(w, "sync")){ sync(); return; }
+  if(!strcasecmp(w, "uname")){ into_need(x); struct utsname u; if(uname(&u)) lerr("Os:Uname: %s", strerror(errno)); Val r = Vd(); Dict *D = DP(r); dset(D, "sys", Vs(u.sysname)); dset(D, "node", Vs(u.nodename)); dset(D, "release", Vs(u.release)); dset(D, "version", Vs(u.version)); dset(D, "machine", Vs(u.machine)); into(x, r); return; }
+  if(!strcasecmp(w, "symlink") || !strcasecmp(w, "chmod") || !strcasecmp(w, "mknod")){
+    const char *fo = og(x, "file"); if(!fo) lerr("Os:%s needs File", w); char *f = fm(fo);
+    if(!strcasecmp(w, "symlink")){ const char *to = og(x, "to"); if(!to){ free(f); lerr("Os:Symlink needs To (what the link points to)"); } char *t = fm(to); int r = symlink(t, f); int e = errno; free(t); free(f); if(r) lerr("Os:Symlink: %s", strerror(e)); return; }
+    if(!strcasecmp(w, "chmod")){ const char *mo = og(x, "mode"); if(!mo){ free(f); lerr("Os:Chmod needs Mode (e.g. 755, octal)"); } char *m = fm(mo); int r = chmod(f, (mode_t)strtol(m, NULL, 8)); int e = errno; free(m); free(f); if(r) lerr("Os:Chmod: %s", strerror(e)); return; }
+    const char *ty = og(x, "type"); char *t = ty ? fm(ty) : xs("c"); mode_t md = !strcasecmp(t, "b") ? S_IFBLK : !strcasecmp(t, "p") ? S_IFIFO : S_IFCHR; free(t);
+    #ifdef __linux__
+    int r = mknod(f, md | 0666, md == S_IFIFO ? 0 : makedev((unsigned)opt_int(x, "major", 0), (unsigned)opt_int(x, "minor", 0)));
+    #else
+    int r = mknod(f, md | 0666, 0);
+    #endif
+    int e = errno; free(f); if(r) lerr("Os:Mknod: %s", strerror(e)); return;
+  }
+#ifdef __linux__
+  if(!strcasecmp(w, "mount")){
+    const char *so = og(x, "src"), *to = og(x, "target"), *ty = og(x, "type"), *oo = og(x, "opts"); if(!to) lerr("Os:Mount needs Target");
+    char *src = so ? fm(so) : xs("none"), *tg = fm(to), *typ = ty ? fm(ty) : NULL, *op = oo ? fm(oo) : xs(""); char data[512]; unsigned long fl = os_mflags(op, data, sizeof data);
+    if(og(x, "mkdir") && evi(og(x, "mkdir"))){ char *p = xs(tg); for(char *c = p + 1; *c; c++) if(*c == '/'){ *c = 0; mkdir(p, 0755); *c = '/'; } mkdir(p, 0755); free(p); }
+    int r = mount(src, tg, typ, fl, data[0] ? data : NULL); int e = errno; free(src); free(op); char t[400]; snprintf(t, sizeof t, "%s on %s", typ ? typ : "?", tg); free(tg); free(typ);
+    if(r) lerr("Os:Mount (%s): %s", t, strerror(e)); return;
+  }
+  if(!strcasecmp(w, "umount")){ const char *to = og(x, "target"); if(!to) lerr("Os:Umount needs Target"); char *tg = fm(to); int r = (og(x, "lazy") && evi(og(x, "lazy"))) ? umount2(tg, MNT_DETACH) : umount(tg); int e = errno; free(tg); if(r) lerr("Os:Umount: %s", strerror(e)); return; }
+  if(!strcasecmp(w, "reboot")){ os_power(RB_AUTOBOOT, x); return; }
+  if(!strcasecmp(w, "poweroff")){ os_power(RB_POWER_OFF, x); return; }
+  if(!strcasecmp(w, "halt")){ os_power(RB_HALT_SYSTEM, x); return; }
+  if(!strcasecmp(w, "hostname")){ const char *no = og(x, "name"); if(no){ char *n = fm(no); int r = sethostname(n, strlen(n)); int e = errno; free(n); if(r) lerr("Os:Hostname: %s", strerror(e)); } else { into_need(x); char h[256]; if(gethostname(h, sizeof h)) h[0] = 0; h[255] = 0; into(x, Vs(h)); } return; }
+  if(!strcasecmp(w, "time")){ const char *so = og(x, "set"); if(!so) lerr("Os:Time: use Set;unix_seconds"); struct timeval tv; tv.tv_sec = (time_t)evd(so); tv.tv_usec = 0; if(settimeofday(&tv, NULL)) lerr("Os:Time: %s", strerror(errno)); return; }
+  if(!strcasecmp(w, "info")){
+    into_need(x); struct sysinfo si; if(sysinfo(&si)) lerr("Os:Info: %s", strerror(errno)); Val r = Vd(); Dict *D = DP(r); double u = si.mem_unit ? si.mem_unit : 1;
+    dset(D, "uptime", Vn((double)si.uptime)); dset(D, "ram_total", Vn((double)si.totalram * u)); dset(D, "ram_free", Vn((double)si.freeram * u)); dset(D, "swap_total", Vn((double)si.totalswap * u)); dset(D, "procs", Vn(si.procs));
+    dset(D, "load1", Vn(si.loads[0] / 65536.0)); dset(D, "load5", Vn(si.loads[1] / 65536.0)); dset(D, "load15", Vn(si.loads[2] / 65536.0)); dset(D, "init", Vb(os_initmode)); into(x, r); return;
+  }
+  if(!strcasecmp(w, "ip")){   /* Os:Ip("If;eth0";"Addr;10.0.2.15";"Mask;255.255.255.0";"Gw;10.0.2.2";"Dns;10.0.2.3") ; Os:Ip("If;lo";"Up;1") ; "Down;1" */
+    const char *io = og(x, "if"); if(!io) lerr("Os:Ip needs If (interface, e.g. eth0 or lo)"); char *ifn = fm(io); struct ifreq ir; memset(&ir, 0, sizeof ir); snprintf(ir.ifr_name, IFNAMSIZ, "%s", ifn); free(ifn);
+    int s = socket(AF_INET, SOCK_DGRAM, 0); if(s < 0) lerr("Os:Ip: %s", strerror(errno)); int bad = 0; char why[200]; why[0] = 0;
+    const char *ao = og(x, "addr"), *mo = og(x, "mask"), *go = og(x, "gw"), *dn = og(x, "dns");
+    if(ao){ char *a = fm(ao); struct sockaddr sa; os_addr(&sa, a, "Os:Ip"); free(a); memcpy(&ir.ifr_addr, &sa, sizeof sa); if(ioctl(s, SIOCSIFADDR, &ir)){ bad = 1; snprintf(why, sizeof why, "address: %s", strerror(errno)); } }
+    if(!bad && mo){ char *m = fm(mo); struct sockaddr sa; os_addr(&sa, m, "Os:Ip"); free(m); memcpy(&ir.ifr_netmask, &sa, sizeof sa); if(ioctl(s, SIOCSIFNETMASK, &ir)){ bad = 1; snprintf(why, sizeof why, "mask: %s", strerror(errno)); } }
+    int up = og(x, "up") && evi(og(x, "up")), down = og(x, "down") && evi(og(x, "down"));
+    if(!bad && (up || ao || down)){ if(ioctl(s, SIOCGIFFLAGS, &ir)){ bad = 1; snprintf(why, sizeof why, "interface: %s", strerror(errno)); } else { if(down) ir.ifr_flags &= (short)~IFF_UP; else ir.ifr_flags |= IFF_UP | IFF_RUNNING; if(ioctl(s, SIOCSIFFLAGS, &ir)){ bad = 1; snprintf(why, sizeof why, "flags: %s", strerror(errno)); } } }
+    if(!bad && go){ char *g = fm(go); struct rtentry rt; memset(&rt, 0, sizeof rt); os_addr(&rt.rt_gateway, g, "Os:Ip"); free(g); os_addr(&rt.rt_dst, "0.0.0.0", "Os:Ip"); os_addr(&rt.rt_genmask, "0.0.0.0", "Os:Ip"); rt.rt_flags = RTF_UP | RTF_GATEWAY; if(ioctl(s, SIOCADDRT, &rt) && errno != EEXIST){ bad = 1; snprintf(why, sizeof why, "route: %s", strerror(errno)); } }
+    close(s); if(bad) lerr("Os:Ip: %s", why);
+    if(dn){ char *d = fm(dn); mkdir("/etc", 0755); FILE *f = fopen("/etc/resolv.conf", "w"); if(f){ fprintf(f, "nameserver %s\n", d); fclose(f); } free(d); }
+    return;
+  }
+#else
+  if(!strcasecmp(w, "mount") || !strcasecmp(w, "umount") || !strcasecmp(w, "reboot") || !strcasecmp(w, "poweroff") || !strcasecmp(w, "halt") || !strcasecmp(w, "hostname") || !strcasecmp(w, "time") || !strcasecmp(w, "info") || !strcasecmp(w, "ip")) lerr("Os:%s is only available on Linux", w);
+#endif
+  lerr("Os: use Run, Spawn, Write, Read, Wait, Kill, Alive, Close, Forget, List, Env, Pid, Sync, Uname, Symlink, Chmod, Mknod, Mount, Umount, Reboot, Poweroff, Halt, Hostname, Time, Info or Ip");
+}
+
+/* ---- init mode: this process is the system's first process (PID 1) or is run with --init to try it out ---- */
+#ifdef __linux__
+static void os_mnt(const char *src, const char *tg, const char *ty, unsigned long fl, const char *data){ mkdir(tg, 0755); (void)mount(src, tg, ty, fl, data); }
+static void os_cmdline(void){   /* kernel command line: logl.init=/path/program  logl.exit=poweroff|reboot|halt|repl */
+  FILE *f = fopen("/proc/cmdline", "r"); if(!f) return; char b[4096]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0;
+  char *sv = NULL; for(char *p = strtok_r(b, " \t\n", &sv); p; p = strtok_r(NULL, " \t\n", &sv)){ if(!strncmp(p, "logl.init=", 10)) setenv("LOGL_INIT_FILE", p + 10, 0); else if(!strncmp(p, "logl.exit=", 10)) setenv("LOGL_INIT_EXIT", p + 10, 0); }
+}
+#endif
+static void os_init_setup(void){
+  os_initmode = 1; S.allow_disk = S.allow_pins = S.allow_net = S.allowraw = S.allow_os = S.allow_ffi = 1; S.hw = 1;
+#ifdef __linux__
+  if(getpid() == 1){
+    os_mnt("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL); os_mnt("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL); os_mnt("devtmpfs", "/dev", "devtmpfs", MS_NOSUID, "mode=0755");
+    os_mnt("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "gid=5,mode=620"); os_mnt("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777"); os_mnt("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755");
+    if(fcntl(0, F_GETFD) < 0){ int fd = open("/dev/console", O_RDWR); if(fd >= 0){ dup2(fd, 0); dup2(fd, 1); dup2(fd, 2); if(fd > 2) close(fd); } }
+    { char h[64] = ""; gethostname(h, sizeof h); if(!h[0] || !strcmp(h, "(none)")) (void)!sethostname("logos", 5); }
+    setenv("PATH", "/bin:/sbin:/usr/bin:/usr/sbin", 0); setenv("HOME", "/root", 0); setenv("TERM", "linux", 0);
+    { int s = socket(AF_INET, SOCK_DGRAM, 0); if(s >= 0){ struct ifreq ir; memset(&ir, 0, sizeof ir); snprintf(ir.ifr_name, IFNAMSIZ, "lo"); struct sockaddr_in *a = (struct sockaddr_in *)&ir.ifr_addr; a->sin_family = AF_INET; a->sin_addr.s_addr = htonl(INADDR_LOOPBACK); ioctl(s, SIOCSIFADDR, &ir);
+        if(!ioctl(s, SIOCGIFFLAGS, &ir)){ ir.ifr_flags |= IFF_UP | IFF_RUNNING; ioctl(s, SIOCSIFFLAGS, &ir); } close(s); } }
+    os_cmdline();
+  }
+#endif
+  os_start_reaper();
+}
+static void os_init_signals(void){ signal(SIGUSR1, os_pw_sig); signal(SIGUSR2, os_pw_sig); if(getpid() == 1) signal(SIGINT, os_pw_sig); }
+static char *os_default_init(void){
+  const char *e = getenv("LOGL_INIT_FILE"); static const char *L[] = { "/init.logall", "/init.log+", "/init.log-", "/etc/logos/init.logall", "/boot/init.logall", NULL };
+  struct stat st; if(e && !stat(e, &st)) return xs(e); for(int i = 0; L[i]; i++) if(!stat(L[i], &st)) return xs(L[i]); return NULL;
+}
+static void os_init_after(int rc){   /* init must never return: the kernel would panic */
+  fflush(stdout); fflush(stderr); const char *pol = getenv("LOGL_INIT_EXIT"); if(!pol || !*pol) pol = rc == 0 ? "poweroff" : "repl";
+  fprintf(stderr, "\ninit: the program ended (code %d); action: %s\n", rc, pol);
+  if(!strcmp(pol, "repl")){ fputs("init: recovery console (Log+). Os:Poweroff / Os:Reboot to leave.\n", stderr); S.stop = 0; S.gotint = 0; repl("log+"); }
+#ifdef __linux__
+  if(getpid() == 1){ sync(); reboot(!strcmp(pol, "reboot") ? RB_AUTOBOOT : !strcmp(pol, "halt") ? RB_HALT_SYSTEM : RB_POWER_OFF); for(;;) pause(); }
+#endif
+  fprintf(stderr, "init: (not PID 1: only simulating) it would '%s' now\n", pol); exit(rc);
+}
+#else
+static void do_os(Stmt *x){ (void)x; lerr("Os: is not available on Windows yet"); }
+#endif
+
+/* ================================================================ v2.3 Lib: call C libraries (.so / .dylib) from Log. Needs --allow-ffi.
+ *   Lib:Open("Path;libm.so.6";"Id;m")   (Path;self = the program itself and libc)     Lib:Close("Id;m")
+ *   Lib:Call("Id;m";"Fn;pow";"Sig;dd>d";"Arg;2";"Arg;10";"Into;r")
+ *   Sig = argument types, then '>' and the type of the result.  i = integer, d = double, s = text (char *), p = pointer (number), b = address in the emulated RAM (Mem)
+ *   result: i int, l 64-bit integer, d double, s text, p pointer, v nothing.  Up to 6 integer/pointer arguments and 8 double arguments (x86-64 and ARM64).
+ *   Lib:Str("Addr;p";"Into;t") reads a C string at a pointer; Lib:Copy("Addr;p";"To;ram_addr";"Len;n") copies bytes into the emulated RAM. A wrong call can crash the program. */
+#ifndef _WIN32
+#include <dlfcn.h>
+static struct { char *id; void *h; } LIBS[32];
+static void *lib_get(const char *id){ for(int i = 0; i < 32; i++) if(LIBS[i].id && !strcmp(LIBS[i].id, id)) return LIBS[i].h; return NULL; }
+static void do_lib(Stmt *x){
+  const char *w = hw_(x, 1); need_perm(S.allow_ffi, "Lib", "--allow-ffi");
+#if !(defined(__x86_64__) || defined(__aarch64__))
+  (void)w; lerr("Lib: calling C functions is only supported on x86-64 and ARM64 for now");
+#else
+  if(!strcasecmp(w, "open")){
+    const char *po = og(x, "path"), *io = og(x, "id"); if(!po || !io) lerr("Lib:Open needs Path and Id"); char *p = fm(po), *id = fm(io);
+    if(lib_get(id)){ free(p); free(id); lerr("Lib:Open: the Id is already open"); }
+    void *h = dlopen(!strcasecmp(p, "self") ? NULL : p, RTLD_NOW | RTLD_LOCAL); if(!h){ const char *e = dlerror(); char t[400]; snprintf(t, sizeof t, "%s", e ? e : "unknown error"); free(p); free(id); lerr("Lib:Open: %s", t); }
+    int k = -1; for(int i = 0; i < 32; i++) if(!LIBS[i].id){ k = i; break; } if(k < 0){ dlclose(h); free(p); free(id); lerr("Lib:Open: too many libraries"); }
+    LIBS[k].id = id; LIBS[k].h = h; free(p); return;
+  }
+  if(!strcasecmp(w, "close")){ const char *io = og(x, "id"); if(!io) lerr("Lib:Close needs Id"); char *id = fm(io); for(int i = 0; i < 32; i++) if(LIBS[i].id && !strcmp(LIBS[i].id, id)){ dlclose(LIBS[i].h); free(LIBS[i].id); LIBS[i].id = NULL; } free(id); return; }
+  if(!strcasecmp(w, "str")){
+    into_need(x); const char *ao = og(x, "addr"); if(!ao) lerr("Lib:Str needs Addr"); uintptr_t a = (uintptr_t)(unsigned long long)evd(ao); if(!a){ into(x, Vs("")); return; }
+    int mx = opt_int(x, "max", 65536); Buf b = {0}; for(int i = 0; i < mx && ((const char *)a)[i]; i++) bc(&b, ((const char *)a)[i]); char *s = btake(&b); into(x, Vs(s)); free(s); return;
+  }
+  if(!strcasecmp(w, "copy")){
+    const char *ao = og(x, "addr"), *to = og(x, "to"), *lo = og(x, "len"); if(!ao || !to || !lo) lerr("Lib:Copy needs Addr, To and Len"); uintptr_t a = (uintptr_t)(unsigned long long)evd(ao); ll d = evi(to), n = evi(lo);
+    if(d < 0 || n < 0 || (size_t)(d + n) > S.memsz) lerr("Lib:Copy: outside the emulated RAM"); if(n && !a) lerr("Lib:Copy: null pointer"); memcpy(S.MEM + d, (const void *)a, (size_t)n); return;
+  }
+  if(!strcasecmp(w, "sym")){ into_need(x); const char *io = og(x, "id"), *fo = og(x, "fn"); if(!io || !fo) lerr("Lib:Sym needs Id and Fn"); char *id = fm(io), *fn = fm(fo); void *h = lib_get(id); free(id); int ok = h && dlsym(h, fn); free(fn); into(x, Vb(ok)); return; }
+  if(strcasecmp(w, "call")) lerr("Lib: use Open, Close, Call, Sym, Str or Copy");
+  const char *io = og(x, "id"), *fo = og(x, "fn"), *so = og(x, "sig"); if(!io || !fo) lerr("Lib:Call needs Id and Fn"); char *id = fm(io), *fn = fm(fo); void *h = lib_get(id);
+  if(!h){ char t[200]; snprintf(t, sizeof t, "%s", id); free(id); free(fn); lerr("Lib:Call: the library %s is not open", t); } free(id);
+  void *fp = dlsym(h, fn); if(!fp){ char t[200]; snprintf(t, sizeof t, "%s", fn); free(fn); lerr("Lib:Call: the function %s does not exist in that library", t); } free(fn);
+  char *sig = so ? fm(so) : xs(">l"); char *gt = strchr(sig, '>'); char ret = gt && gt[1] ? gt[1] : 'l'; int na = gt ? (int)(gt - sig) : (int)strlen(sig);
+  long long iv[6] = {0}; double dv[8] = {0}; int ni = 0, nd = 0, ai = 0; char *keep[8]; int nk = 0;
+  for(int i = 0; i < x->no; i++) if(!strcasecmp(x->o[i].v[0], "arg")){
+    if(ai >= na){ for(int k = 0; k < nk; k++) free(keep[k]); free(sig); lerr("Lib:Call: more Arg than types in Sig"); }
+    char t = sig[ai++]; Val v = ev(x->ov[i]);
+    if(t == 'd'){ if(nd >= 8){ vdrop(v); for(int k = 0; k < nk; k++) free(keep[k]); free(sig); lerr("Lib:Call: at most 8 double arguments"); } dv[nd++] = tonum(v); vdrop(v); }
+    else { if(ni >= 6){ vdrop(v); for(int k = 0; k < nk; k++) free(keep[k]); free(sig); lerr("Lib:Call: at most 6 integer/pointer/text arguments"); }
+      if(t == 's'){ char *c = jstr(v); vdrop(v); keep[nk++] = c; iv[ni++] = (long long)(intptr_t)c; }
+      else if(t == 'b'){ double a = tonum(v); vdrop(v); if(a < 0 || (size_t)a >= S.memsz){ for(int k = 0; k < nk; k++) free(keep[k]); free(sig); lerr("Lib:Call: the RAM address is outside the emulated RAM"); } iv[ni++] = (long long)(intptr_t)(S.MEM + (size_t)a); }
+      else if(t == 'i' || t == 'l' || t == 'p'){ double a = tonum(v); vdrop(v); iv[ni++] = t == 'p' ? (long long)(unsigned long long)a : (long long)a; }
+      else { vdrop(v); for(int k = 0; k < nk; k++) free(keep[k]); free(sig); lerr("Lib:Call: unknown type in Sig: %c (use i, l, d, s, p, b)", t); } }
+    if(nk >= 8 && ai < na) break;
+  }
+  if(ai < na){ for(int k = 0; k < nk; k++) free(keep[k]); free(sig); lerr("Lib:Call: Sig has %d argument(s) but only %d Arg given", na, ai); }
+  free(sig);
+  typedef long long (*FI)(long long, long long, long long, long long, long long, long long, double, double, double, double, double, double, double, double);
+  typedef double (*FD)(long long, long long, long long, long long, long long, long long, double, double, double, double, double, double, double, double);
+  Val res; fflush(stdout);
+  if(ret == 'd'){ double r = ((FD)fp)(iv[0], iv[1], iv[2], iv[3], iv[4], iv[5], dv[0], dv[1], dv[2], dv[3], dv[4], dv[5], dv[6], dv[7]); res = Vn(r); }
+  else { long long r = ((FI)fp)(iv[0], iv[1], iv[2], iv[3], iv[4], iv[5], dv[0], dv[1], dv[2], dv[3], dv[4], dv[5], dv[6], dv[7]);
+    if(ret == 'v') res = Vn(0); else if(ret == 'i') res = Vn((double)(int)r); else if(ret == 's') res = Vs(r ? (const char *)(intptr_t)r : ""); else if(ret == 'l' || ret == 'p') res = Vn((double)r); else { for(int k = 0; k < nk; k++) free(keep[k]); lerr("Lib:Call: unknown result type: %c", ret); } }
+  for(int k = 0; k < nk; k++) free(keep[k]);
+  into(x, res);
+#endif
+}
+#else
+static void do_lib(Stmt *x){ (void)x; lerr("Lib: is not available on Windows yet"); }
+#endif
+/*OS-END*/
+
 static void do_host(Stmt *x){
   const char *w = hw_(x, 1); const char *fo = og(x, "file"); char *f = fm(fo ? fo : ""); char *p = fpath(f, "Host");
   struct stat st; int ex_ = stat(p, &st) == 0;
@@ -2946,7 +3347,7 @@ static void *netpoll_main(void *a_){
 }
 static void net_start(void){
   if(net_started) return; net_started = 1;
-  pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_create(&th, &at, netpoll_main, NULL);
+  pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_attr_setstacksize(&at, (size_t)8 << 20); pthread_create(&th, &at, netpoll_main, NULL);
 }
 /* called by the event thread after an On:Net("Request") handler: if it did not answer, reply 204 */
 static void net_req_done(const char *rid){
@@ -3613,7 +4014,7 @@ static void *srv_accept(void *a_){
     sock_t c = accept(WLS, NULL, NULL);
     if(c == SOCK_BAD){ if(S.win.closed) break; usleep(10000); continue; }
     sock_t *p = xm(sizeof *p); *p = c;
-    pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_attr_setstacksize(&at, (size_t)8 << 20);
     if(pthread_create(&th, &at, srv_conn, p)){ sclose(c); free(p); }
   }
   return NULL;
@@ -3700,12 +4101,12 @@ static void *key_main(void *a_){
 }
 static void start_keys(void){
   if(S.keythread) return; S.keythread = 1; S.nstdin = 1;
-  pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_attr_setstacksize(&at, (size_t)8 << 20);
   pthread_create(&th, &at, key_main, NULL);
 }
 static void start_evthread(void){
   if(S.evthread) return; S.evthread = 1;
-  pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_create(&th, &at, ev_main, NULL);
+  pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_attr_setstacksize(&at, (size_t)8 << 20); pthread_create(&th, &at, ev_main, NULL);
 }
 static void open_url(const char *u){
   char c[700];
@@ -3742,7 +4143,7 @@ static int win_ensure(void){
   socklen_t sl = sizeof a; getsockname(s, (struct sockaddr *)&a, &sl); S.win.port = ntohs(a.sin_port);
   snprintf(S.win.token, sizeof S.win.token, "%08llx%08llx", (ull)(rnd() * 4294967296.0), (ull)(rnd() * 4294967296.0));
   WLS = s; S.win.uver = 1; S.win.last = now(); S.win.on = 1;
-  pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_attr_setstacksize(&at, (size_t)8 << 20);
   pthread_create(&th, &at, srv_accept, NULL); pthread_create(&th, &at, win_watch, NULL); start_evthread();
   char url[160]; snprintf(url, sizeof url, "http://127.0.0.1:%d/?k=%s", S.win.port, S.win.token);
   char m[220]; snprintf(m, sizeof m, "Window: %s", url); out(m);
@@ -4459,11 +4860,11 @@ typedef struct {
 } NWd;
 static NWd *NWL; static int NWN; static unsigned nw_uver_seen;
 static struct {
-  NBack *back; int up; unsigned char *fr; int fw, fh; unsigned fver; int frdirty;
+  NBack *back; int up, bar; unsigned char *fr; int fw, fh; unsigned fver; int frdirty;
   int mx, my, btns, cap, capw; char fid[64], pid[64]; int hot; int panel_h, content_h, scroll; double blink; int ox, oy, sc, dw, dh;
   char *clip; double last_shot;
 } NS;
-#define NBAR 34
+#define NBAR (NS.bar)   /* height of the top bar (title + START); 0 in kiosk mode (init, --kiosk, LOGL_NW_KIOSK=1) */
 #define NPAD 10
 #define NGAP 10
 
@@ -4734,8 +5135,8 @@ static void nw_draw_widget(NWd *d, int ox, int oy, int hot, int focused, int pop
 static void nw_stage(int *sx, int *sy, int *sw, int *sh){ int top = NBAR + NS.panel_h; *sx = 0; *sy = top; *sw = NW_W; *sh = NW_H - top; }
 static void nw_paint(void){
   nc_clip(0, 0, NW_W, NW_H); nc_rect(0, 0, NW_W, NW_H, NC_BG);
-  nc_rect(0, 0, NW_W, NBAR, NC_PNL); nc_rect(0, NBAR - 1, NW_W, 1, NC_BD); nc_text(12, 9, "Logl", NC_FG, 1);
-  int bw = nc_tw("START") + 24; nc_rbox(NW_W - bw - 10, 4, bw, 26, NC_ACC, NC_ACC); nc_text(NW_W - bw - 10 + 12, 9, "START", 0x101820, 1);
+  if(NBAR > 0){ nc_rect(0, 0, NW_W, NBAR, NC_PNL); nc_rect(0, NBAR - 1, NW_W, 1, NC_BD); nc_text(12, 9, "Logl", NC_FG, 1); }
+  int bw = nc_tw("START") + 24; if(NBAR > 0) nc_rbox(NW_W - bw - 10, 4, bw, 26, NC_ACC, NC_ACC); if(NBAR > 0) nc_text(NW_W - bw - 10 + 12, 9, "START", 0x101820, 1);
   int fh = NS.fh; (void)fh;
   nw_layout(NW_W); int avail = (NW_H - NBAR) * 72 / 100; NS.panel_h = NS.content_h > avail ? avail : NS.content_h; if(NS.panel_h < 0) NS.panel_h = 0;
   if(NS.scroll > NS.content_h - NS.panel_h) NS.scroll = NS.content_h - NS.panel_h; if(NS.scroll < 0) NS.scroll = 0;
@@ -5251,7 +5652,7 @@ static NBack *nw_pick(const char *want){
   int wantfb = want && !strcmp(want, "fb");
   if(!wantfb && getenv("DISPLAY") && *getenv("DISPLAY")) return &NB_X11;
   #ifdef NW_HAVE_FBDEV
-  if(wantfb || S.nwforce || isatty(0)) return &NB_FB;
+  if(wantfb || S.nwforce || isatty(0) || os_initmode) return &NB_FB;
   #endif
   return NULL;
 #endif
@@ -5259,6 +5660,7 @@ static NBack *nw_pick(const char *want){
 static const char *nw_name(void){ return NS.back ? NS.back->name : "?"; }
 static int nw_start(void){
   const char *want = getenv("LOGL_WINDOW_BACKEND"); NBack *B = nw_pick(want); if(!B) return 0;
+  { const char *k = getenv("LOGL_NW_KIOSK"); NS.bar = (S.kiosk || os_kiosk() || (k && *k && *k != '0')) ? 0 : 34; }
   int w = 960, h = 640; if(S.fb){ w = S.fb->w > 640 ? S.fb->w : 640; h = (S.fb->h > 400 ? S.fb->h : 400) + NBAR; }
   if(!B->open(&w, &h, "Logl")) return 0;
   NS.back = B; NW_W = w; NW_H = h; NP = xm((size_t)w * h * sizeof(uint32_t)); memset(NP, 0, (size_t)w * h * sizeof(uint32_t)); NS.up = 1;
@@ -5843,6 +6245,8 @@ static int one(Stmt *x, Scope *sc){
   case K_mem: do_mem(x); break;
   case K_disk: do_disk(x); break;
   case K_host: do_host(x); break;
+  case K_os: do_os(x); break;
+  case K_lib: do_lib(x); break;
   case K_i2c: do_i2c(x); break;
   case K_spi: do_spi(x); break;
   case K_uart: do_uart(x); break;
@@ -6102,7 +6506,7 @@ static void do_watchdog(Stmt *x){
   else if(!strcasecmp(k, "ms")){
     double ms = evd(x->ov[0]); if(ms < 10 || ms > 600000) lerr("Watchdog: Ms must be between 10 and 600000");
     WD.ms = ms; WD.last = now(); WD.armed = 1; install_crash_handlers();
-    if(!WD.started){ WD.started = 1; pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_create(&th, &at, wd_main, NULL); }
+    if(!WD.started){ WD.started = 1; pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_attr_setstacksize(&at, (size_t)8 << 20); pthread_create(&th, &at, wd_main, NULL); }
   } else lerr("Watchdog: use Ms;n (arm), Feed, Off or Status");
 }
 
@@ -6177,10 +6581,1450 @@ static void usage(void){
        "  --allow-all = disk + pins + net + raw (it does not imply --hw).\n"
        "  --fake-gpio runs the real-hardware pin code on a GPIO simulated in memory (for tests, no board needed).");
 }
-int main(int argc, char **argv){
-  const char *file = NULL, *root = NULL, *lang = "log+"; int check = 0, strict = 0, repl_ = 0, ansi = -1;
+/*BARE-BEGIN*/
+/* ================================================================ v2.4: logl --bare  (Log- -> freestanding C, x86-64)
+   Compiles a Log- program into C that uses the runtime in os/bare (rt.h).  All numbers are double, typed variables are
+   truncated on assignment exactly like the interpreter does (u8,u16,u32,i32,f32,f64), strings are char[256]. */
+typedef struct { char *n; int ty, arr, len; } BV;
+typedef struct { char *n; int np; } BF;
+typedef struct { BV *v; int nv, cap; int isfn, top; } BC;      /* one C function being generated */
+static struct {
+  Buf glob, proto, funcs, main_;
+  BV *gv; int ngv, gcap; BF *fn; int nfn, fcap;
+  BC *c; int nh, nuid; int ntimers; char *file; int uid;
+} BG;
+static const char *BCT[] = {"uint8_t", "uint16_t", "uint32_t", "int32_t", "float", "double", "char"};
+static void bpf(Buf *b, const char *f, ...){ char t[4096]; va_list a; va_start(a, f); vsnprintf(t, sizeof t, f, a); va_end(a); bs(b, t); }
+static void bfail(Stmt *x, const char *f, ...){
+  char t[1024]; va_list a; va_start(a, f); vsnprintf(t, sizeof t, f, a); va_end(a);
+  fprintf(stderr, "ERROR %s l.%d: %s\n", BG.file ? BG.file : "?", x ? x->n : 0, t); exit(2);
+}
+static Stmt *BX;   /* statement being generated (for error messages) */
+static BV *bfind(const char *n){
+  if(BG.c) for(int i = 0; i < BG.c->nv; i++) if(!strcmp(BG.c->v[i].n, n)) return &BG.c->v[i];
+  for(int i = 0; i < BG.ngv; i++) if(!strcmp(BG.gv[i].n, n)) return &BG.gv[i];
+  return NULL;
+}
+static int bislocal(BV *v){ if(BG.c) for(int i = 0; i < BG.c->nv; i++) if(&BG.c->v[i] == v) return 1; return 0; }
+static const char *bcn(BV *v, char *t, size_t n){ snprintf(t, n, "%c_%s", bislocal(v) ? 'l' : 'g', v->n); return t; }
+static BV *badd(BV **vv, int *nv, int *cap, const char *n, int ty, int arr, int len){
+  if(*nv == *cap){ *cap = *cap ? *cap * 2 : 16; *vv = xr(*vv, *cap * sizeof(BV)); }
+  BV *v = &(*vv)[(*nv)++]; v->n = xs(n); v->ty = ty; v->arr = arr; v->len = len; return v;
+}
+static BF *bfn(const char *n){ for(int i = 0; i < BG.nfn; i++) if(!strcmp(BG.fn[i].n, n)) return &BG.fn[i]; return NULL; }
+static char *bq(const char *s){   /* C string literal */
+  Buf b = {0}; bc(&b, '"');
+  for(const unsigned char *p = (const unsigned char *)s; *p; p++){
+    if(*p == '"' || *p == '\\'){ bc(&b, '\\'); bc(&b, *p); } else if(*p == '\n') bs(&b, "\\n"); else if(*p < 32 || *p > 126){ char t[8]; snprintf(t, sizeof t, "\\%03o", *p); bs(&b, t); } else bc(&b, *p);
+  }
+  bc(&b, '"'); return btake(&b);
+}
+static char *bsf(const char *f, ...){ char t[8192]; va_list a; va_start(a, f); vsnprintf(t, sizeof t, f, a); va_end(a); return xs(t); }
+static const char *BMF[] = {"abs","floor","ceil","round","trunc","sqrt","pow","min","max","sign","clamp","random","bit","lo32","hi32","rol","ror","bswap","popcount","clz","ctz","wrap8","wrap16","wrap32","sext8","sext16","sext32","bswap16","fround",NULL};
+static int bmf(const char *n){ for(int i = 0; BMF[i]; i++) if(!strcmp(BMF[i], n)) return 1; return 0; }
+static char *bex(Node *n, int *k);
+static char *bnum(Node *n){ int k; char *s = bex(n, &k); if(k == 's') bfail(BX, "a text value was used where a number is needed"); return s; }
+static char *bstr(Node *n){ int k; char *s = bex(n, &k); if(k != 's') bfail(BX, "a number was used where text is needed"); return s; }
+static char *bex(Node *n, int *k){
+  *k = 'd';
+  switch(n->k){
+  case 'n': { char t[64]; snprintf(t, sizeof t, "%.17g", n->n); if(!strpbrk(t, ".eEn")) strcat(t, ".0"); return xs(t); }
+  case 's': *k = 's'; return bq(n->s);
+  case 'i': {
+    if(!strcmp(n->s, "true")){ *k = 'b'; return xs("1.0"); } if(!strcmp(n->s, "false")){ *k = 'b'; return xs("0.0"); }
+    if(!strcmp(n->s, "mx") && !bfind("mx")) return xs("rt_mx"); if(!strcmp(n->s, "my") && !bfind("my")) return xs("rt_my"); if(!strcmp(n->s, "mb") && !bfind("mb")) return xs("rt_mb");
+    if(!strcmp(n->s, "key") && !bfind("key")){ *k = 's'; return xs("rt_key"); }
+    BV *v = bfind(n->s); if(!v) bfail(BX, "Undeclared variable: %s", n->s);
+    if(v->arr) bfail(BX, "%s is an array: use %s[index]", n->s, n->s);
+    char c[300]; bcn(v, c, sizeof c);
+    if(v->ty == 6){ *k = 's'; return xs(c); }
+    return bsf("((double)%s)", c);
+  }
+  case '.': {
+    if(!strcmp(n->s, "length")){
+      if(n->a->k == 'i'){ BV *v = bfind(n->a->s); if(v && v->arr) return bsf("%d.0", v->len); }
+      int ko; char *ob = bex(n->a, &ko);
+      if(ko == 's'){ char *r = bsf("((double)rt_strlen(%s))", ob); free(ob); return r; }
+      free(ob);
+    }
+    bfail(BX, "Property .%s is not supported in Log- bare mode", n->s);
+  }
+  case '[': {
+    if(n->a->k == 'i' && !strcmp(n->a->s, "keys") && !bfind("keys")){ char *s = bstr(n->b); char *r = bsf("rt_keydown(%s)", s); free(s); return r; }
+    if(n->a->k != 'i') bfail(BX, "Only name[index] is supported (one dimension)");
+    BV *v = bfind(n->a->s); if(!v) bfail(BX, "Undeclared variable: %s", n->a->s);
+    if(!v->arr) bfail(BX, "%s is not an array", n->a->s);
+    char c[300]; bcn(v, c, sizeof c); char *i = bnum(n->b);
+    char *r = bsf("((double)%s[RT_IX(%s, %d)])", c, i, v->len); free(i); return r;
+  }
+  case 'C': {
+    if(n->a->k == '.' && !(n->a->a->k == 'i' && !strcmp(n->a->a->s, "Math"))){            /* text methods: s.slice(a,b) s.charCodeAt(i) s.includes(t) s.indexOf(t) s.trim() s.toUpperCase() s.toLowerCase() */
+      int ko; char *ob = bex(n->a->a, &ko);
+      if(ko == 's'){
+        const char *m = n->a->s; char *r = NULL; char *ar[2] = {NULL, NULL};
+        if(!strcmp(m, "slice")){ if(n->na < 1 || n->na > 2) bfail(BX, "slice needs 1 or 2 numbers"); ar[0] = bnum(n->args[0]); if(n->na > 1) ar[1] = bnum(n->args[1]); *k = 's';
+          r = bsf("rt_slice(%s, %s, %s, %d)", ob, ar[0], ar[1] ? ar[1] : "0", n->na > 1); }
+        else if(!strcmp(m, "charCodeAt")){ if(n->na != 1) bfail(BX, "charCodeAt needs an index"); ar[0] = bnum(n->args[0]); r = bsf("rt_charcode(%s, %s)", ob, ar[0]); }
+        else if(!strcmp(m, "includes") || !strcmp(m, "indexOf")){ if(n->na != 1) bfail(BX, "%s needs a text", m); ar[0] = bstr(n->args[0]); r = bsf("rt_%s(%s, %s)", m[0] == 'i' && m[1] == 'n' && m[2] == 'c' ? "includes" : "indexof", ob, ar[0]); if(m[1] == 'n' && m[2] == 'c') *k = 'b'; }
+        else if(!strcmp(m, "trim") || !strcmp(m, "toUpperCase") || !strcmp(m, "toLowerCase")){ *k = 's'; r = bsf("rt_%s(%s)", m[0] == 't' && m[1] == 'r' ? "trim" : m[2] == 'U' ? "upper" : "lower", ob); }
+        else bfail(BX, "Text method .%s is not supported in bare mode", m);
+        free(ob); free(ar[0]); free(ar[1]); return r;
+      }
+      free(ob);
+    }
+    const char *fnm = NULL;
+    if(n->a->k == 'i') fnm = n->a->s; else if(n->a->k == '.' && n->a->a->k == 'i' && !strcmp(n->a->a->s, "Math")) fnm = n->a->s;
+    if(!fnm) bfail(BX, "This kind of call is not supported");
+    char *av[8]; int na = n->na; if(na > 8) bfail(BX, "Too many arguments");
+    BF *f = n->a->k == 'i' ? bfn(fnm) : NULL;
+    for(int i = 0; i < na; i++) av[i] = bnum(n->args[i]);
+    Buf b = {0};
+    if(f){
+      if(f->np != na) bfail(BX, "%s expects %d argument(s) and got %d", fnm, f->np, na);
+      bpf(&b, "f_%s(", fnm); for(int i = 0; i < na; i++){ if(i) bs(&b, ", "); bs(&b, av[i]); } bc(&b, ')');
+    } else if(bmf(fnm)){
+      bpf(&b, "rt_m_%s(", fnm); for(int i = 0; i < na; i++){ if(i) bs(&b, ", "); bs(&b, av[i]); } bc(&b, ')');
+    } else bfail(BX, "Unknown function: %s", fnm);
+    for(int i = 0; i < na; i++) free(av[i]);
+    return btake(&b);
+  }
+  case 'u': {
+    char *a = bnum(n->a); char *r;
+    if(n->op == '-') r = bsf("(-%s)", a); else if(n->op == '+') r = bsf("(%s)", a);
+    else if(n->op == '!'){ r = bsf("((double)(%s == 0))", a); *k = 'b'; } else r = bsf("rt_bnot(%s)", a);
+    free(a); return r;
+  }
+  case '?': { char *c = bnum(n->a); int k1, k2; char *a = bex(n->b, &k1), *b = bex(n->c, &k2); if(k1 != k2) bfail(BX, "Both branches of ?: must have the same type (both numbers, both booleans or both text)"); *k = k1; char *r = bsf("((%s != 0) ? %s : %s)", c, a, b); free(c); free(a); free(b); return r; }
+  case 'B': {
+    int ka, kb; char *a = bex(n->a, &ka), *b = bex(n->b, &kb), *r = NULL; int o = n->op;
+    if((o == O_AND || o == O_OR) && ka != 's' && kb != 's'){
+      if(ka != kb) bfail(BX, "&& and || need both sides to be booleans (comparisons) or both numbers");
+      *k = ka; r = o == O_AND ? bsf("((%s == 0) ? %s : %s)", a, a, b) : bsf("((%s != 0) ? %s : %s)", a, a, b);
+      free(a); free(b); return r;
+    }
+    if(o == O_EQ || o == O_SEQ || o == O_NE || o == O_SNE || o == O_LT || o == O_GT || o == O_LE || o == O_GE) *k = 'b';
+    if(ka == 's' || kb == 's'){
+      if(ka != kb) bfail(BX, "Cannot compare text with a number");
+      if(o == O_EQ || o == O_SEQ) r = bsf("((double)rt_streq(%s, %s))", a, b);
+      else if(o == O_NE || o == O_SNE) r = bsf("((double)!rt_streq(%s, %s))", a, b);
+      else if(o == O_LT || o == O_GT || o == O_LE || o == O_GE) r = bsf("((double)(rt_strcmp(%s, %s) %s 0))", a, b, o == O_LT ? "<" : o == O_GT ? ">" : o == O_LE ? "<=" : ">=");
+      else bfail(BX, "Text values only support == != < > <= >= here (use Print/Text with {} to join text)");
+    } else switch(o){
+      case O_ADD: r = bsf("(%s + %s)", a, b); break; case O_SUB: r = bsf("(%s - %s)", a, b); break;
+      case O_MUL: r = bsf("(%s * %s)", a, b); break; case O_DIV: r = bsf("(%s / %s)", a, b); break;
+      case O_MOD: r = bsf("rt_fmod(%s, %s)", a, b); break; case O_POW: r = bsf("rt_pow(%s, %s)", a, b); break;
+      case O_EQ: case O_SEQ: r = bsf("((double)(%s == %s))", a, b); break; case O_NE: case O_SNE: r = bsf("((double)(%s != %s))", a, b); break;
+      case O_LT: r = bsf("((double)(%s < %s))", a, b); break; case O_GT: r = bsf("((double)(%s > %s))", a, b); break;
+      case O_LE: r = bsf("((double)(%s <= %s))", a, b); break; case O_GE: r = bsf("((double)(%s >= %s))", a, b); break;
+      case O_NC: r = bsf("(%s)", a); break;
+      case O_BAND: r = bsf("rt_band(%s, %s)", a, b); break; case O_BOR: r = bsf("rt_bor(%s, %s)", a, b); break; case O_XOR: r = bsf("rt_bxor(%s, %s)", a, b); break;
+      case O_SHL: r = bsf("rt_shl(%s, %s)", a, b); break; case O_SHR: r = bsf("rt_shr(%s, %s)", a, b); break; case O_USHR: r = bsf("rt_ushr(%s, %s)", a, b); break;
+      default: bfail(BX, "Operator not supported"); r = NULL;
+    }
+    free(a); free(b); return r;
+  }
+  }
+  bfail(BX, "This expression is not supported in Log- bare mode (lists of values, objects)"); return NULL;
+}
+static char *bexs(const char *e, int *k){ return bex(compile(e), k); }
+static char *bnums(const char *e){ return bnum(compile(e)); }
+static const char *bog(Stmt *x, const char *k){ return og(x, k); }
+/* "text with {expr}" -> C statements that fill the string builder */
+static void bfmt(Buf *o, const char *t, const char *ind){
+  bpf(o, "%ssb_reset();\n", ind);
+  Buf lit = {0};
+  for(const char *p = t; *p; ){
+    if(*p == '{'){
+      const char *e = strchr(p + 1, '}');
+      if(e && e > p + 1){
+        if(lit.n){ char *l = btake(&lit); char *q = bq(l); bpf(o, "%ssb_s(%s);\n", ind, q); free(l); free(q); memset(&lit, 0, sizeof lit); }
+        char *in = xsn(p + 1, e - p - 1); int k; char *c = bexs(in, &k);
+        bpf(o, "%s%s(%s);\n", ind, k == 's' ? "sb_s" : k == 'b' ? "sb_b" : "sb_n", c); free(c); free(in); p = e + 1; continue;
+      }
+    }
+    bc(&lit, *p++);
+  }
+  if(lit.n){ char *l = btake(&lit); char *q = bq(l); bpf(o, "%ssb_s(%s);\n", ind, q); free(l); free(q); }
+}
+/* value of Var/Set/Return/Into: text -> kind 's' (code that builds sb first), value -> expression */
+static char *bval(Stmt *x, Buf *o, const char *ind, int *k){
+  const char *t = bog(x, "text");
+  if(t){ bfmt(o, t, ind); *k = 's'; return xs("sb_get()"); }
+  t = bog(x, "value"); if(t) return bexs(t, k);
+  if(x->a.n) return bexs(x->a.v[0], k);
+  *k = 'd'; return xs("0.0");
+}
+static char *bcast(int ty, const char *e){
+  switch(ty){
+  case 0: return bsf("(uint8_t)rt_L(%s)", e); case 1: return bsf("(uint16_t)rt_L(%s)", e);
+  case 2: return bsf("(uint32_t)rt_L(%s)", e); case 3: return bsf("(int32_t)rt_L(%s)", e);
+  case 4: return bsf("(float)(%s)", e); default: return bsf("(%s)", e);
+  }
+}
+static void bassign(Buf *o, const char *ind, BV *v, const char *idx, const char *e, int k){
+  char c[300]; bcn(v, c, sizeof c);
+  if(v->ty == 6){
+    if(k != 's') bfail(BX, "%s is text: assign text to it", v->n);
+    if(v->arr) bfail(BX, "Arrays of text are not supported");
+    bpf(o, "%srt_scpy(%s, 256, %s);\n", ind, c, e); return;
+  }
+  if(k == 's') bfail(BX, "%s is a number: cannot assign text to it", v->n);
+  char *cs = bcast(v->ty, e);
+  if(v->arr){ if(!idx) bfail(BX, "%s is an array: use Index", v->n); bpf(o, "%s%s[RT_IX(%s, %d)] = %s;\n", ind, c, idx, v->len, cs); }
+  else bpf(o, "%s%s = %s;\n", ind, c, cs);
+  free(cs);
+}
+static BV *bvar(const char *n){ BV *v = bfind(n); if(!v) bfail(BX, "Undeclared variable: %s", n); return v; }
+static void binto(Stmt *x, Buf *o, const char *ind, const char *e){
+  const char *to = bog(x, "into"); if(!to) return;
+  bassign(o, ind, bvar(to), NULL, e, 'd');
+}
+static int bconst(Node *n, double *v){
+  if(n->k == 'n'){ *v = n->n; return 1; }
+  if(n->k == 'u' && n->op == '-' && n->a->k == 'n'){ *v = -n->a->n; return 1; }
+  if(n->k == 'B'){ double a, b; if(!bconst(n->a, &a) || !bconst(n->b, &b)) return 0;
+    switch(n->op){ case O_ADD: *v = a + b; return 1; case O_SUB: *v = a - b; return 1; case O_MUL: *v = a * b; return 1; case O_DIV: if(b){ *v = a / b; return 1; } } }
+  return 0;
+}
+static void bgs(SL *l, Buf *o, int ind);
+static void bdecl(Buf *o, BV *v, const char *pfx);
+static void bdeclvar(Stmt *x, int toplevel){
+  /* register the variable (globals are registered by the pre-scan, locals while generating) */
+  (void)toplevel; (void)x;
+}
+static void bvarstmt(Stmt *x, Buf *o, const char *ind){
+  const char *n = x->h.v[x->h.n - 1]; int ty = x->h.n > 2 ? typidx(x->h.v[1]) : 5;
+  if(x->h.n > 2 && ty < 0) bfail(x, "Unknown type: %s (use u8, u16, u32, i32, f32, f64, str)", x->h.v[1]);
+  const char *lst = bog(x, "list"), *sz = bog(x, "size");
+  BV *v = bfind(n);
+  if(v && BG.c && !BG.c->top && !bislocal(v)) v = NULL;           /* a local shadows a global */
+  if(!v){
+    int arr = 0, len = 0;
+    if(lst || sz){
+      arr = 1;
+      if(lst){ SV p = {0}; char *t = strip_dup(lst); if(*t) sp_split(lst, &p); free(t); len = p.n; }
+      else { double d; if(!bconst(compile(sz), &d) || d < 1 || d > 1048576) bfail(x, "The size of an array must be a constant between 1 and 1048576"); len = (int)d; }
+      if(len < 1) bfail(x, "Empty arrays are not supported");
+      if(ty == 6) bfail(x, "Arrays of text are not supported");
+    }
+    if(BG.c && !BG.c->top) v = badd(&BG.c->v, &BG.c->nv, &BG.c->cap, n, ty, arr, len);
+    else v = badd(&BG.gv, &BG.ngv, &BG.gcap, n, ty, arr, len);
+  }
+  if(lst || sz){
+    char c[300]; bcn(v, c, sizeof c);
+    if(lst){
+      SV p = {0}; sp_split(lst, &p);
+      for(int i = 0; i < p.n; i++){ int k; char *e = bexs(p.v[i], &k); char *i_ = bsf("%d.0", i); BX = x; bassign(o, ind, v, i_, e, k); free(e); free(i_); }
+    } else {
+      const char *fl = bog(x, "fill"); int k; char *e = bexs(fl && *fl ? fl : "0", &k);
+      bpf(o, "%sfor(int i_ = 0; i_ < %d; i_++) %s[i_] = %s;\n", ind, v->len, c, (char *)(k == 's' ? "0" : bcast(v->ty, e)));
+      free(e);
+    }
+    return;
+  }
+  int k; char *e = bval(x, o, ind, &k);
+  if(x->a.n == 0 && !bog(x, "value") && !bog(x, "text")){   /* Var:x() with no value */
+    free(e); e = v->ty == 6 ? xs("\"\"") : xs("0.0"); k = v->ty == 6 ? 's' : 'd';
+  }
+  bassign(o, ind, v, NULL, e, k); free(e);
+}
+static void bset(Stmt *x, Buf *o, const char *ind){
+  BV *v = bvar(x->h.v[x->h.n - 1]); const char *ix = bog(x, "index");
+  if(bog(x, "key") || bog(x, "dict")) bfail(x, "Dictionaries are not supported in Log- bare mode");
+  int k; char *e = bval(x, o, ind, &k); char *i = ix ? bnums(ix) : NULL;
+  if(ix && strchr(ix, ',')) bfail(x, "Only one index is supported");
+  bassign(o, ind, v, i, e, k); free(e); free(i);
+}
+static char *bcol(Stmt *x){
+  for(int i = 0; i < x->no; i++) if(!strcasecmp(x->o[i].v[0], "color")){
+    SV *p = &x->o[i]; int n = p->n - 1; char **v = p->v + 1;
+    if(n > 0 && !strcasecmp(v[0], "rgb")){ v++; n--; }
+    if(n >= 3){ char *r = bnums(v[0]), *g = bnums(v[1]), *b = bnums(v[2]); char *s = bsf("RT_RGB(%s, %s, %s)", r, g, b); free(r); free(g); free(b); return s; }
+    if(n > 0 && v[0][0] == '#' && strlen(v[0]) == 7){ unsigned r, g, b; if(sscanf(v[0] + 1, "%2x%2x%2x", &r, &g, &b) == 3) return bsf("RT_RGB(%u, %u, %u)", r, g, b); }
+    if(n > 0){
+      static const struct { const char *n; int r, g, b; } NC[] = {{"white",255,255,255},{"black",0,0,0},{"red",255,0,0},{"green",0,200,0},{"blue",0,0,255},{"yellow",255,255,0},{"cyan",0,255,255},{"magenta",255,0,255},{"gray",128,128,128},{"grey",128,128,128},{"orange",255,165,0},{"purple",128,0,128},{"pink",255,192,203},{"brown",139,69,19},{NULL,0,0,0}};
+      for(int j = 0; NC[j].n; j++) if(!strcasecmp(NC[j].n, v[0])) return bsf("RT_RGB(%d, %d, %d)", NC[j].r, NC[j].g, NC[j].b);
+    }
+    bfail(x, "Unknown color (use Color;r;g;b, Color;#rrggbb or a basic color name)");
+  }
+  for(int i = 0; i < x->no; i++) if(!strcasecmp(x->o[i].v[0], "write")){
+    char *c[3] = {xs("0"), xs("0"), xs("0")};
+    for(int j = 1; j < x->o[i].n; j++){ char *eq = strchr(x->o[i].v[j], '='); if(!eq) continue; int q = toupper((unsigned char)x->o[i].v[j][0]); int ix = q == 'R' ? 0 : q == 'G' ? 1 : q == 'B' ? 2 : -1; if(ix >= 0){ free(c[ix]); c[ix] = bnums(eq + 1); } }
+    return bsf("RT_RGB(%s, %s, %s)", c[0], c[1], c[2]);
+  }
+  return xs("RT_RGB(255, 255, 255)");
+}
+static char *bopt(Stmt *x, const char *k, const char *d){ const char *s = bog(x, k); return bnums(s && *s ? s : d); }
+static void bscr(Stmt *x, Buf *o, const char *ind){
+  static const char *OPS[] = {"pixel","rect","line","circle","clear","resolution","text","blit","get","show",NULL};
+  const char *p = NULL;
+  for(int i = 0; i < x->h.n && !p; i++) for(int j = 0; OPS[j]; j++) if(!strcasecmp(x->h.v[i], OPS[j])){ p = OPS[j]; break; }
+  if(!p) bfail(x, "Unknown screen operation");
+  char *a[4] = {0}; for(int i = 0; i < x->a.n && i < 4; i++) a[i] = bnums(x->a.v[i]);
+#define NA(n_) do{ if(x->a.n < (n_)) bfail(x, "Screen:%s needs %d argument(s)", p, (n_)); }while(0)
+  if(!strcmp(p, "resolution")){
+    char *w = xs("320"), *h = xs("180");
+    if(x->no && !strcasecmp(x->o[0].v[0], "set")){ if(x->o[0].n > 1){ free(w); w = bnums(x->o[0].v[1]); } if(x->o[0].n > 2){ free(h); h = bnums(x->o[0].v[2]); } }
+    else for(int i = 0; i < x->no; i++){ if(!strcasecmp(x->o[i].v[0], "w") && x->o[i].n > 1){ free(w); w = bnums(x->o[i].v[1]); } if(!strcasecmp(x->o[i].v[0], "h") && x->o[i].n > 1){ free(h); h = bnums(x->o[i].v[1]); } }
+    bpf(o, "%srt_res(rt_L(%s), rt_L(%s));\n", ind, w, h); free(w); free(h); return;
+  }
+  if(!strcmp(p, "show")){ bpf(o, "%srt_present();\n", ind); return; }
+  if(!strcmp(p, "blit") || !strcmp(p, "get")) bfail(x, "Screen:%s is not supported in bare mode", p);
+  if(bog(x, "target")) bfail(x, "Surfaces (Target) are not supported in bare mode");
+  char *c = bcol(x); const char *st = bog(x, "style"); int line = st && !strcasecmp(st, "line");
+  if(!strcmp(p, "clear")) bpf(o, "%srt_clear(%s);\n", ind, c);
+  else if(!strcmp(p, "pixel")){ NA(2); bpf(o, "%srt_pixel(rt_L(%s), rt_L(%s), %s);\n", ind, a[0], a[1], c); }
+  else if(!strcmp(p, "rect")){ NA(4); bpf(o, "%srt_rect(rt_L(%s), rt_L(%s), rt_L(%s), rt_L(%s), %s, %d);\n", ind, a[0], a[1], a[2], a[3], c, line); }
+  else if(!strcmp(p, "line")){ NA(4); bpf(o, "%srt_line(rt_L(%s), rt_L(%s), rt_L(%s), rt_L(%s), %s);\n", ind, a[0], a[1], a[2], a[3], c); }
+  else if(!strcmp(p, "circle")){ NA(3); bpf(o, "%srt_circle(rt_L(%s), rt_L(%s), rt_L(%s), %s, %d);\n", ind, a[0], a[1], a[2], c, !line); }
+  else if(!strcmp(p, "text")){
+    NA(2); const char *tq = NULL; for(int i = 0; i < x->q.n; i++) if(!strncasecmp(x->q.v[i], "text;", 5)){ tq = x->q.v[i]; break; }
+    bpf(o, "%s{\n", ind); char in2[64]; snprintf(in2, sizeof in2, "%s  ", ind); bfmt(o, tq ? tq + 5 : "", in2);
+    const char *sz = bog(x, "size"); char *s = sz && *sz ? bnums(sz) : xs("8.0");
+    bpf(o, "%s  rt_text(rt_L(%s), rt_L(%s), sb_get(), %s, rt_L(%s));\n%s}\n", ind, a[0], a[1], c, s, ind); free(s);
+  }
+  free(c); for(int i = 0; i < 4; i++) free(a[i]);
+}
+static char *bhandler(SL *body, const char *kind);
+static void bcallstmt(Stmt *x, Buf *o, const char *ind){
+  const char *nm = x->h.n > 1 ? x->h.v[1] : ""; BF *f = bfn(nm);
+  if(x->h.n > 2 && !strcasecmp(x->h.v[1], "c")){        /* Call:C:name(a,b)("Into;v") -> C/assembly function: double c_name(double, ...) linked with --with */
+    Buf b = {0}; bpf(&b, "c_%s(", x->h.v[2]);
+    for(int i = 0; i < x->a.n; i++){ char *e = bnums(x->a.v[i]); if(i) bs(&b, ", "); bs(&b, e); free(e); }
+    bc(&b, ')'); char *call = btake(&b);
+    char *d = bsf("double c_%s();\n", x->h.v[2]); if(!BG.proto.s || !strstr(BG.proto.s, d)) bs(&BG.proto, d); free(d);
+    if(bog(x, "into")) binto(x, o, ind, call); else bpf(o, "%s%s;\n", ind, call);
+    free(call); return;
+  }
+  if(x->h.n > 2) bfail(x, "Modules (Call:alias:fn) are not supported in bare mode; use Call:C:name(...) for C/assembly code linked with --with");
+  if(!f) bfail(x, "Function not defined: %s", nm);
+  if(x->a.n != f->np) bfail(x, "%s expects %d argument(s) and got %d", nm, f->np, x->a.n);
+  Buf b = {0}; bpf(&b, "f_%s(", nm);
+  for(int i = 0; i < x->a.n; i++){ char *e = bnums(x->a.v[i]); if(i) bs(&b, ", "); bs(&b, e); free(e); }
+  bc(&b, ')'); char *call = btake(&b);
+  if(bog(x, "into")) binto(x, o, ind, call); else bpf(o, "%s%s;\n", ind, call);
+  free(call);
+}
+static void bsw(Stmt *x, Buf *o, int ind);
+static void bhw(Stmt *x, Buf *o, const char *ind){
+  const char *w = x->h.n > 1 ? x->h.v[1] : ""; char *t;
+  switch(x->kw){
+  case K_port: {
+    const char *pt = bog(x, "port"); if(!pt) bfail(x, "Port: missing Port"); int bits = bog(x, "size") ? atoi(bog(x, "size")) : 8;
+    if(bits != 8 && bits != 16 && bits != 32) bfail(x, "Port: Size must be 8, 16 or 32");
+    char *p = bnums(pt);
+    if(!strcasecmp(w, "in")){ char *e = bsf("(double)rt_in%d(rt_L(%s))", bits, p); binto(x, o, ind, e); free(e); }
+    else if(!strcasecmp(w, "out")){ const char *vs = bog(x, "value"); if(!vs) bfail(x, "Port: missing Value"); t = bnums(vs); bpf(o, "%srt_out%d(rt_L(%s), rt_L(%s));\n", ind, bits, p, t); free(t); }
+    else bfail(x, "Port: use In or Out");
+    free(p); return;
+  }
+  case K_ram: {
+    char *ad = bog(x, "addr") ? bnums(bog(x, "addr")) : xs("0.0"); int sz = bog(x, "size") ? atoi(bog(x, "size")) : 4;
+    if(!strcasecmp(w, "read")){ char *e = bsf("rt_ram_r(rt_L(%s), %d)", ad, sz); binto(x, o, ind, e); free(e); }
+    else if(!strcasecmp(w, "write")){ const char *vs = bog(x, "value"); if(!vs) bfail(x, "Ram:Write needs Value"); t = bnums(vs); bpf(o, "%srt_ram_w(rt_L(%s), %d, rt_U(%s));\n", ind, ad, sz, t); free(t); }
+    else if(!strcasecmp(w, "alloc")){ t = bog(x, "size") ? bnums(bog(x, "size")) : xs("4096.0"); char *e = bsf("rt_alloc(rt_L(%s))", t); binto(x, o, ind, e); free(e); free(t); }
+    else if(!strcasecmp(w, "free")) bpf(o, "%srt_free(rt_L(%s));\n", ind, ad);
+    else if(!strcasecmp(w, "copy")){
+      char *f = bnums(bog(x, "from") ? bog(x, "from") : "0"), *to = bnums(bog(x, "to") ? bog(x, "to") : "0"), *l = bnums(bog(x, "len") ? bog(x, "len") : "0");
+      bpf(o, "%srt_copy(rt_L(%s), rt_L(%s), rt_L(%s));\n", ind, to, f, l); free(f); free(to); free(l);
+    } else bfail(x, "Ram: use Read, Write, Alloc, Free or Copy in bare mode");
+    free(ad); return;
+  }
+  case K_cpu:
+    if(!strcasecmp(w, "halt")) bpf(o, "%srt_cpu_halt();\n", ind);
+    else if(!strcasecmp(w, "tick")){ binto(x, o, ind, "(double)rt_tick()"); }
+    else if(!strcasecmp(w, "id")){
+      char *l = bopt(x, "leaf", "0"), *s = bopt(x, "sub", "0");
+      bpf(o, "%s{ uint32_t r_[4]; rt_cpuid(rt_L(%s), rt_L(%s), r_);\n", ind, l, s);
+      static const char *RN[] = {"eax", "ebx", "ecx", "edx"};
+      for(int i = 0; i < 4; i++){ const char *nm = bog(x, RN[i]); if(nm && *nm){ BV *v = bvar(nm); char e[40]; snprintf(e, sizeof e, "(double)r_[%d]", i); char in2[64]; snprintf(in2, sizeof in2, "%s  ", ind); bassign(o, in2, v, NULL, e, 'd'); } }
+      const char *vn = bog(x, "vendor"); if(vn && *vn){ char in2[64]; snprintf(in2, sizeof in2, "%s  ", ind); bassign(o, in2, bvar(vn), NULL, "rt_vendor(r_)", 's'); }
+      const char *tn = bog(x, "text"); if(tn && *tn){ char in2[64]; snprintf(in2, sizeof in2, "%s  ", ind); bassign(o, in2, bvar(tn), NULL, "rt_ctext(r_)", 's'); }
+      bpf(o, "%s}\n", ind); free(l); free(s);
+    } else if(!strcasecmp(w, "reset")) bpf(o, "%srt_reset();\n", ind);
+    else if(!strcasecmp(w, "poweroff")) bpf(o, "%srt_poweroff();\n", ind);
+    else bfail(x, "Cpu: use Id, Tick, Halt, Reset or Poweroff in bare mode");
+    return;
+  case K_irq:
+    if(!strcasecmp(w, "enable")) bpf(o, "%srt_irq_enable(1);\n", ind);
+    else if(!strcasecmp(w, "disable")) bpf(o, "%srt_irq_enable(0);\n", ind);
+    else {
+      char *n = bopt(x, "n", "32");
+      if(!strcasecmp(w, "set")){ const char *c = bog(x, "call"); BF *f = c ? bfn(c) : NULL; if(!f) bfail(x, "Irq:Set: Call must name a Def function"); if(f->np) bfail(x, "An interrupt handler cannot take arguments");
+        bpf(o, "%srt_irq_set(rt_L(%s), (void(*)(void))f_%s);\n", ind, n, c); }
+      else if(!strcasecmp(w, "off")) bpf(o, "%srt_irq_set(rt_L(%s), 0);\n", ind, n);
+      else if(!strcasecmp(w, "raise")) bpf(o, "%srt_irq_raise(rt_L(%s));\n", ind, n);
+      else if(!strcasecmp(w, "timer")){ char *ms = bopt(x, "ms", "0"); bpf(o, "%srt_irq_timer(rt_L(%s), rt_L(%s));\n", ind, n, ms); free(ms); }
+      else bfail(x, "Irq: use Set, Off, Raise, Timer, Enable or Disable");
+      free(n);
+    }
+    return;
+  }
+}
+static void bgs1(Stmt *x, Buf *o, int ind){
+  char in[64]; snprintf(in, sizeof in, "%*s", ind * 2, ""); BX = x;
+  const char *I = in;
+  switch(x->kw){
+  case K_var: bvarstmt(x, o, I); break;
+  case K_set: bset(x, o, I); break;
+  case K_print: case K_serial: {
+    const char *q = x->q.n ? x->q.v[0] : ""; if(x->kw == K_serial && !strncasecmp(q, "write;", 6)) q += 6;
+    bpf(o, "%s{\n", I); char in2[72]; snprintf(in2, sizeof in2, "%s  ", I); bfmt(o, q, in2); bpf(o, "%s  sb_print();\n%s}\n", I, I); break;
+  }
+  case K_if: { char *c = bnums(x->a.n ? x->a.v[0] : "0"); bpf(o, "%sif(%s != 0){\n", I, c); free(c); bgs(&x->body, o, ind + 1);
+    if(x->alt.n){ bpf(o, "%s} else {\n", I); bgs(&x->alt, o, ind + 1); } bpf(o, "%s}\n", I); break; }
+  case K_while: { char *c = bnums(x->a.n ? x->a.v[0] : "0"); bpf(o, "%swhile(%s != 0){\n", I, c); free(c); bgs(&x->body, o, ind + 1); bpf(o, "%s}\n", I); break; }
+  case K_repeat: { char *c = bnums(x->a.n ? x->a.v[0] : "0"); int u = BG.uid++;
+    bpf(o, "%sfor(long long k%d = 0, n%d = rt_L(%s); k%d < n%d; k%d++){\n", I, u, u, c, u, u, u); free(c); bgs(&x->body, o, ind + 1); bpf(o, "%s}\n", I); break; }
+  case K_for: {
+    if(x->a.n < 2) bfail(x, "For needs a start and an end");
+    const char *vn = x->h.n > 1 ? x->h.v[1] : ""; if(!*vn) bfail(x, "For needs a counter: For:i(0,10)");
+    BV *v = bvar(vn); if(v->arr || v->ty == 6) bfail(x, "The For counter must be a number");
+    char *a = bnums(x->a.v[0]), *b = bnums(x->a.v[1]), *s = x->a.n > 2 ? bnums(x->a.v[2]) : xs("1.0"); int u = BG.uid++;
+    bpf(o, "%s{ double fa%d = %s, fb%d = %s, fs%d = %s; if(fs%d == 0) rt_panic(\"The For step cannot be 0\");\n", I, u, a, u, b, u, s, u);
+    bpf(o, "%s  for(double fi%d = fa%d; fs%d > 0 ? fi%d < fb%d : fi%d > fb%d; fi%d += fs%d){\n", I, u, u, u, u, u, u, u, u, u);
+    char e[40], in2[72]; snprintf(e, sizeof e, "fi%d", u); snprintf(in2, sizeof in2, "%s    ", I); bassign(o, in2, v, NULL, e, 'd');
+    bgs(&x->body, o, ind + 2); bpf(o, "%s  }\n%s}\n", I, I); free(a); free(b); free(s); break;
+  }
+  case K_loop: bpf(o, "%sfor(;;){\n", I); bgs(&x->body, o, ind + 1); bpf(o, "%s  rt_idle();\n%s}\n", I, I); break;
+  case K_setup: bpf(o, "%s{\n", I); bgs(&x->body, o, ind + 1); bpf(o, "%s}\n", I); break;
+  case K_break: bpf(o, "%sbreak;\n", I); break;
+  case K_continue: bpf(o, "%scontinue;\n", I); break;
+  case K_return: {
+    if(!BG.c || BG.c->top){ bpf(o, "%srt_stop();\n", I); break; }
+    if(!BG.c->isfn){ bpf(o, "%sreturn;\n", I); break; }
+    if(x->q.n || x->a.n){ int k; char *e = bval(x, o, I, &k); if(k == 's') bfail(x, "Functions can only return numbers"); bpf(o, "%sreturn %s;\n", I, e); free(e); }
+    else bpf(o, "%sreturn 0.0;\n", I);
+    break;
+  }
+  case K_stop: bpf(o, "%srt_stop();\n", I); break;
+  case K_panic: { const char *q = x->q.n ? x->q.v[0] : "panic"; char *s = bq(q); bpf(o, "%srt_panic(%s);\n", I, s); free(s); break; }
+  case K_def: break;     /* functions are generated separately */
+  case K_call: bcallstmt(x, o, I); break;
+  case K_wait: {
+    if(!x->no || x->o[0].n < 1) bfail(x, "Wait: missing option");
+    SV *o0 = &x->o[0]; const char *m = o0->v[0];
+    if(!strcasecmp(m, "press")) bpf(o, "%srt_wait_key();\n", I);
+    else if(!strcasecmp(m, "until")){
+      Buf c = {0}; for(int i = 1; i < o0->n; i++){ if(i > 1) bc(&c, ';'); bs(&c, o0->v[i]); }
+      char *cs = btake(&c); char *e = bnums(cs); bpf(o, "%swhile(!(%s != 0)) rt_idle();\n", I, e); free(e); free(cs);
+    } else {
+      if(o0->n < 2) bfail(x, "Wait: missing value");
+      char *v = bnums(o0->v[1]); double mul = (!strcasecmp(m, "s") || !strcasecmp(m, "sec")) ? 1000 : !strcasecmp(m, "us") ? 0.001 : 1;
+      bpf(o, "%srt_wait_ms((%s) * %.17g);\n", I, v, mul); free(v);
+    }
+    break;
+  }
+  case K_port: case K_ram: case K_cpu: case K_irq: bhw(x, o, I); break;
+  case K_screen: bscr(x, o, I); break;
+  case K_sound: {
+    char *f = bopt(x, "freq", "440"), *m = bopt(x, "ms", "200"); bpf(o, "%srt_sound(%s, %s);\n", I, f, m); free(f); free(m); break;
+  }
+  case K_switch: {
+    int k; char *v = bexs(x->a.n ? x->a.v[0] : "0", &k); int u = BG.uid++; Stmt *dflt = NULL; int first = 1;
+    bpf(o, "%s{ %s sw%d = %s;\n", I, k == 's' ? "const char *" : "double", u, v); free(v);
+    for(int i = 0; i < x->body.n; i++){
+      Stmt *c = x->body.v[i]; if(c->kw == K_default){ dflt = c; continue; }
+      if(c->kw != K_case) bfail(c, "Only Case(...) and Default are allowed directly inside a Switch");
+      Buf cond = {0};
+      for(int j = 0; j < c->a.n; j++){ int k2; char *w = bexs(c->a.v[j], &k2); if(k2 != k) bfail(c, "Case value has a different type than the Switch value"); if(j) bs(&cond, " || "); if(k == 's') bpf(&cond, "rt_streq(sw%d, %s)", u, w); else bpf(&cond, "sw%d == %s", u, w); free(w); }
+      char *cs = btake(&cond); bpf(o, "%s  %sif(%s){\n", I, first ? "" : "else ", cs); free(cs); first = 0; bgs(&c->body, o, ind + 2); bpf(o, "%s  }\n", I);
+    }
+    if(dflt){ bpf(o, "%s  %s{\n", I, first ? "" : "else "); bgs(&dflt->body, o, ind + 2); bpf(o, "%s  }\n", I); }
+    bpf(o, "%s}\n", I); break;
+  }
+  case K_on: {
+    const char *nm = x->h.n > 1 ? x->h.v[1] : "";
+    char *hn = bsf("h_%d", BG.nh++);
+    BC *sv = BG.c; BC hc; memset(&hc, 0, sizeof hc); BG.c = &hc;
+    Buf hb = {0}; bgs(&x->body, &hb, 1); char *body = btake(&hb); Buf dd = {0};
+    for(int v = 0; v < hc.nv; v++) bdecl(&dd, &hc.v[v], "l");
+    bpf(&BG.proto, "static void %s(void);\n", hn);
+    bpf(&BG.funcs, "static void %s(void){\n%s%s}\n", hn, dd.s ? dd.s : "", body);
+    BG.c = sv; free(body);
+    if(!strcasecmp(nm, "key") || !strcasecmp(nm, "mouse")){
+      const char *sub = x->no && x->o[0].n == 1 ? x->o[0].v[0] : ""; char *q = bq(sub);
+      bpf(o, "%srt_on_%s(%s, %s);\n", I, !strcasecmp(nm, "key") ? "key" : "mouse", q, hn); free(q);
+    } else if(!strcasecmp(nm, "timer")){ char *ms = bopt(x, "every", "1000"); bpf(o, "%srt_on_timer(rt_L(%s), %s);\n", I, ms, hn); free(ms); }
+    else bfail(x, "On:%s is not supported in bare mode (use Key, Mouse or Timer)", nm);
+    break;
+  }
+  default: {
+    char *l = lowerdup(x->h.v[0]);
+    bfail(x, "%s is not supported by the bare-metal compiler (it needs an operating system: files, network, windows, tasks...). Supported: Var Set Print If While Repeat For Loop Switch Def Call Return Wait Port Ram Cpu Irq Screen Sound On:Key On:Mouse On:Timer Stop Panic", l);
+  }
+  }
+}
+static void bgs(SL *l, Buf *o, int ind){ for(int i = 0; i < l->n; i++) bgs1(l->v[i], o, ind); }
+/* pre-scan: every Var outside Def/On bodies is a global */
+static void bscan(SL *l){
+  for(int i = 0; i < l->n; i++){
+    Stmt *x = l->v[i];
+    if(x->kw == K_def){ if(x->h.n < 2) bfail(x, "Def needs a name"); if(bfn(x->h.v[1])) bfail(x, "Function defined twice: %s", x->h.v[1]);
+      if(BG.nfn == BG.fcap){ BG.fcap = BG.fcap ? BG.fcap * 2 : 16; BG.fn = xr(BG.fn, BG.fcap * sizeof(BF)); }
+      BG.fn[BG.nfn].n = xs(x->h.v[1]); BG.fn[BG.nfn++].np = x->a.n; continue; }
+  }
+}
+static void bgscan(SL *l, Buf *init){
+  for(int i = 0; i < l->n; i++){
+    Stmt *x = l->v[i];
+    if(x->kw == K_def || x->kw == K_on) continue;
+    BX = x;
+    if(x->kw == K_var && !bfind(x->h.v[x->h.n - 1])){
+      Buf tmp = {0}; bvarstmt(x, &tmp, ""); free(tmp.s);      /* registers the global */
+    }
+    if(x->body.n) bgscan(&x->body, init);
+    if(x->alt.n) bgscan(&x->alt, init);
+  }
+}
+static void bdecl(Buf *o, BV *v, const char *pfx){
+  const char *st = pfx[0] == 'g' ? "static " : "";
+  if(v->ty == 6) bpf(o, "%schar %s_%s[256]%s;\n", st, pfx, v->n, st[0] ? "" : " = {0}");
+  else if(v->arr) bpf(o, "%s%s %s_%s[%d]%s;\n", st, BCT[v->ty], pfx, v->n, v->len, st[0] ? "" : " = {0}");
+  else bpf(o, "%s%s %s_%s%s;\n", st, BCT[v->ty], pfx, v->n, st[0] ? "" : " = 0");
+}
+static int bare_emit(const char *file, const char *text, Buf *out, int hosted){
+  DV E = {0}, W = {0}; SL nodes; memset(&nodes, 0, sizeof nodes); ChkSt cs = {0};
+  BG.file = (char *)file;
+  if(!parse(text, file, &E, &W, &nodes)){ if(E.n) fprintf(stderr, "ERROR %s l.%d: %s\n", file, E.v[0].n, E.v[0].m); return 1; }
+  chk(&nodes, &E, &W, &cs);
+  if(E.n){ for(int i = 0; i < E.n && i < 10; i++) fprintf(stderr, "ERROR %s l.%d: %s\n", file, E.v[i].n, E.v[i].m); return 1; }
+  for(int i = 0; i < nodes.n; i++) if(nodes.v[i]->lg > 0 && nodes.v[i]->kw >= 0){ /* only Log- code can run without an OS */
+    bfail(nodes.v[i], "Bare-metal programs must be Log- (this line is Log+/Log++)"); }
+  bscan(&nodes);
+  Buf init = {0}; bgscan(&nodes, &init);
+  /* functions */
+  for(int i = 0; i < nodes.n; i++){
+    Stmt *x = nodes.v[i]; if(x->kw != K_def) continue; BX = x;
+    BC fc; memset(&fc, 0, sizeof fc); fc.isfn = 1; BG.c = &fc;
+    for(int p = 0; p < x->a.n; p++) badd(&fc.v, &fc.nv, &fc.cap, x->a.v[p], 5, 0, 0);
+    Buf hb = {0}; bgs(&x->body, &hb, 1);
+    bpf(&BG.proto, "static double f_%s(", x->h.v[1]);
+    bpf(&BG.funcs, "static double f_%s(", x->h.v[1]);
+    for(int p = 0; p < x->a.n; p++){ bpf(&BG.proto, "%sdouble l_%s", p ? ", " : "", x->a.v[p]); bpf(&BG.funcs, "%sdouble l_%s", p ? ", " : "", x->a.v[p]); }
+    if(!x->a.n){ bs(&BG.proto, "void"); bs(&BG.funcs, "void"); }
+    bs(&BG.proto, ");\n"); bs(&BG.funcs, "){\n");
+    for(int v = x->a.n; v < fc.nv; v++) bdecl(&BG.funcs, &fc.v[v], "l");
+    char *body = btake(&hb); bs(&BG.funcs, body); bs(&BG.funcs, "  return 0.0;\n}\n"); free(body); BG.c = NULL;
+  }
+  /* main program (top level, minus Def) */
+  BC mc; memset(&mc, 0, sizeof mc); mc.top = 1; BG.c = &mc; Buf mb = {0}; bgs(&nodes, &mb, 1);
+  for(int v = 0; v < BG.ngv; v++) bdecl(&BG.glob, &BG.gv[v], "g");
+  char *mbody = btake(&mb);
+  bs(out, "/* generated by logl --bare from "); bs(out, file); bs(out, " */\n#include \"rt.h\"\n");
+  bs(out, BG.glob.s ? BG.glob.s : ""); bs(out, BG.proto.s ? BG.proto.s : ""); bs(out, BG.funcs.s ? BG.funcs.s : "");
+  bs(out, "void log_main(void){\n");
+  bs(out, mbody); bs(out, "}\n"); (void)hosted;
+  return 0;
+}
+/*BARE-END*/
+/*BARE-RT-BEGIN*/
+static const struct { const char *name; const char *data; } BARE_FILES[] = {
+{"rt.h",
+"/* rt.h - runtime for programs compiled by `logl --bare` (Log- -> C).  Freestanding: only stdint/stddef.\n"
+"   The platform part (rt_kernel.c on bare metal, rt_host.c on Linux for testing) implements everything declared at the bottom. */\n"
+"#ifndef LOGL_RT_H\n"
+"#define LOGL_RT_H\n"
+"#include <stdint.h>\n"
+"#include <stddef.h>\n"
+"\n"
+"/* ---------------------------------------------------------------- numbers (same rules as the interpreter) */\n"
+"void rt_panic(const char *msg) __attribute__((noreturn));\n"
+"static inline long long rt_L(double d){ if(d != d) return 0; if(d > 9.2e18) d = 9.2e18; if(d < -9.2e18) d = -9.2e18; return (long long)d; }\n"
+"static inline uint64_t rt_U(double d){ if(d != d || d <= 0) return d < 0 \? (uint64_t)(long long)rt_L(d) : 0; if(d >= 1.8446744073709552e19) return ~(uint64_t)0; if(d >= 9.2e18) return (uint64_t)(d - 9.2e18) + (uint64_t)9200000000000000000ULL; return (uint64_t)d; }\n"
+"static inline int32_t rt_i32(long long x){ return (int32_t)(uint32_t)(unsigned long long)x; }\n"
+"static inline double rt_floor(double x){ if(x != x || x >= 4.5e15 || x <= -4.5e15) return x; double t = (double)(long long)x; return t > x \? t - 1 : t; }\n"
+"static inline double rt_ceil(double x){ double f = rt_floor(x); return f < x \? f + 1 : f; }\n"
+"static inline double rt_trunc(double x){ return x < 0 \? rt_ceil(x) : rt_floor(x); }\n"
+"static inline double rt_fmod(double a, double b){\n"
+"  if(b == 0 || a != a || b != b) return 0.0 / 0.0 ;\n"
+"  double q = rt_trunc(a / b); double r = a - q * b;\n"
+"  if(r != r) return r; return r;\n"
+"}\n"
+"static inline double rt_sqrt(double x){ if(x < 0) return 0.0 / 0.0; double r; __asm__(\"sqrtsd %1, %0\" : \"=x\"(r) : \"x\"(x)); return r; }\n"
+"static inline double rt_pow(double a, double b){\n"
+"  if(b == rt_floor(b) && b >= -1024 && b <= 1024){ int neg = b < 0; long long n = (long long)(neg \? -b : b); double r = 1, base = a; while(n){ if(n & 1) r *= base; base *= base; n >>= 1; } return neg \? 1 / r : r; }\n"
+"  if(b == 0.5) return rt_sqrt(a);\n"
+"  return 0.0 / 0.0;   /* general real exponents are not available without libm */\n"
+"}\n"
+"static inline double rt_bnot(double a){ return (double)rt_i32(~rt_L(a)); }\n"
+"static inline double rt_band(double a, double b){ return (double)rt_i32(rt_L(a) & rt_L(b)); }\n"
+"static inline double rt_bor(double a, double b){ return (double)rt_i32(rt_L(a) | rt_L(b)); }\n"
+"static inline double rt_bxor(double a, double b){ return (double)rt_i32(rt_L(a) ^ rt_L(b)); }\n"
+"static inline double rt_shl(double a, double b){ return (double)rt_i32((long long)((unsigned long long)rt_L(a) << (rt_L(b) & 31))); }\n"
+"static inline double rt_shr(double a, double b){ return (double)(rt_i32(rt_L(a)) >> (rt_L(b) & 31)); }\n"
+"static inline double rt_ushr(double a, double b){ return (double)((rt_L(a) & 0xFFFFFFFFLL) >> (rt_L(b) & 31)); }\n"
+"static inline double rt_m_abs(double x){ return x < 0 \? -x : x; }\n"
+"static inline double rt_m_floor(double x){ return rt_floor(x); }\n"
+"static inline double rt_m_ceil(double x){ return rt_ceil(x); }\n"
+"static inline double rt_m_trunc(double x){ return rt_trunc(x); }\n"
+"static inline double rt_m_round(double x){ return rt_floor(x + 0.5); }\n"
+"static inline double rt_m_sqrt(double x){ return rt_sqrt(x); }\n"
+"static inline double rt_m_pow(double a, double b){ return rt_pow(a, b); }\n"
+"static inline double rt_m_min(double a, double b){ return a < b \? a : b; }\n"
+"static inline double rt_m_max(double a, double b){ return a > b \? a : b; }\n"
+"static inline double rt_m_sign(double x){ return x > 0 \? 1 : x < 0 \? -1 : x; }\n"
+"static inline double rt_m_clamp(double x, double lo, double hi){ return x < lo \? lo : x > hi \? hi : x; }\n"
+"static inline double rt_m_fround(double x){ return (double)(float)x; }\n"
+"static inline double rt_m_bit(double v, double n){ return (double)(((uint64_t)rt_L(v) >> (rt_L(n) & 63)) & 1); }\n"
+"static inline double rt_m_lo32(double v){ return (double)(uint32_t)(uint64_t)rt_L(v); }\n"
+"static inline double rt_m_hi32(double v){ return (double)(uint32_t)((uint64_t)rt_L(v) >> 32); }\n"
+"static inline double rt_m_rol(double v, double n){ uint32_t x = (uint32_t)(uint64_t)rt_L(v); int k = (int)rt_L(n) & 31; return (double)(uint32_t)((x << k) | (x >> ((32 - k) & 31))); }\n"
+"static inline double rt_m_ror(double v, double n){ uint32_t x = (uint32_t)(uint64_t)rt_L(v); int k = (int)rt_L(n) & 31; return (double)(uint32_t)((x >> k) | (x << ((32 - k) & 31))); }\n"
+"static inline double rt_m_bswap(double v){ return (double)__builtin_bswap32((uint32_t)(uint64_t)rt_L(v)); }\n"
+"static inline double rt_m_bswap16(double v){ uint64_t x = (uint64_t)rt_L(v); return (double)(uint16_t)(((x & 0xFF) << 8) | ((x >> 8) & 0xFF)); }\n"
+"static inline double rt_m_popcount(double v){ uint64_t x = (uint64_t)rt_L(v); int n = 0; while(x){ x &= x - 1; n++; } return (double)n; }\n"
+"static inline double rt_m_clz(double v){ uint32_t x = (uint32_t)(uint64_t)rt_L(v); return x \? (double)__builtin_clz(x) : 32.0; }\n"
+"static inline double rt_m_ctz(double v){ uint32_t x = (uint32_t)(uint64_t)rt_L(v); return x \? (double)__builtin_ctz(x) : 32.0; }\n"
+"static inline double rt_m_wrap8(double v){ return (double)(uint8_t)rt_L(v); }\n"
+"static inline double rt_m_wrap16(double v){ return (double)(uint16_t)rt_L(v); }\n"
+"static inline double rt_m_wrap32(double v){ return (double)(uint32_t)rt_L(v); }\n"
+"static inline double rt_m_sext8(double v){ return (double)(int8_t)rt_L(v); }\n"
+"static inline double rt_m_sext16(double v){ return (double)(int16_t)rt_L(v); }\n"
+"static inline double rt_m_sext32(double v){ return (double)(int32_t)rt_L(v); }\n"
+"static uint64_t rt_rng = 88172645463325252ULL;\n"
+"static inline double rt_m_random(void){ rt_rng ^= rt_rng << 13; rt_rng ^= rt_rng >> 7; rt_rng ^= rt_rng << 17; return (double)(rt_rng >> 11) / 9007199254740992.0; }\n"
+"\n"
+"/* ---------------------------------------------------------------- text */\n"
+"static inline int rt_strlen(const char *s){ int n = 0; while(s[n]) n++; return n; }\n"
+"static inline int rt_strcmp(const char *a, const char *b){ while(*a && *a == *b){ a++; b++; } return (unsigned char)*a - (unsigned char)*b; }\n"
+"static inline int rt_streq(const char *a, const char *b){ return rt_strcmp(a, b) == 0; }\n"
+"static inline void rt_scpy(char *d, int cap, const char *s){ int i = 0; while(s[i] && i < cap - 1){ d[i] = s[i]; i++; } d[i] = 0; }\n"
+"#define SB_CAP 1024\n"
+"static char rt_sb[SB_CAP]; static int rt_sbn;\n"
+"static inline void sb_reset(void){ rt_sbn = 0; rt_sb[0] = 0; }\n"
+"static inline void sb_c(char c){ if(rt_sbn < SB_CAP - 1){ rt_sb[rt_sbn++] = c; rt_sb[rt_sbn] = 0; } }\n"
+"static inline void sb_s(const char *s){ while(*s) sb_c(*s++); }\n"
+"static inline const char *sb_get(void){ return rt_sb; }\n"
+"static inline void sb_b(double v){ sb_s(v != 0 \? \"true\" : \"false\"); }\n"
+"static inline void sb_n(double v){\n"
+"  if(v != v){ sb_s(\"NaN\"); return; }\n"
+"  if(v > 9.2e18){ sb_s(\"Infinity\"); return; } if(v < -9.2e18){ sb_s(\"-Infinity\"); return; }\n"
+"  if(v < 0){ sb_c('-'); v = -v; }\n"
+"  unsigned long long ip = (unsigned long long)v; double fr = v - (double)ip;\n"
+"  unsigned long long f9 = (unsigned long long)(fr * 1e9 + 0.5); if(f9 >= 1000000000ULL){ ip++; f9 = 0; }\n"
+"  char t[24]; int n = 0; if(!ip) t[n++] = '0'; while(ip){ t[n++] = (char)('0' + ip % 10); ip /= 10; } while(n) sb_c(t[--n]);\n"
+"  if(f9){ char d[9]; for(int i = 8; i >= 0; i--){ d[i] = (char)('0' + f9 % 10); f9 /= 10; } int e = 9; while(e > 0 && d[e - 1] == '0') e--; sb_c('.'); for(int i = 0; i < e; i++) sb_c(d[i]); }\n"
+"}\n"
+"static char rt_tmpb[8][SB_CAP]; static int rt_tmpi;\n"
+"static inline char *rt_tmp(void){ rt_tmpi = (rt_tmpi + 1) & 7; return rt_tmpb[rt_tmpi]; }\n"
+"static inline const char *rt_slice(const char *s, double a, double b, int hasb){\n"
+"  long long len = rt_strlen(s), st = rt_L(a), en = hasb \? rt_L(b) : len;\n"
+"  if(st < 0){ st += len; if(st < 0) st = 0; } if(st > len) st = len; if(en < 0){ en += len; if(en < 0) en = 0; } if(en > len) en = len; if(en < st) en = st;\n"
+"  char *t = rt_tmp(); long long n = en - st; if(n > SB_CAP - 1) n = SB_CAP - 1; for(long long i = 0; i < n; i++) t[i] = s[st + i]; t[n] = 0; return t;\n"
+"}\n"
+"static inline double rt_charcode(const char *s, double i){ long long k = rt_L(i); if(k < 0 || k >= rt_strlen(s)) rt_panic(\"Index out of range\"); return (double)(unsigned char)s[k]; }\n"
+"static inline double rt_indexof(const char *s, const char *t){ int n = rt_strlen(s), m = rt_strlen(t); for(int i = 0; i + m <= n; i++){ int j = 0; while(j < m && s[i + j] == t[j]) j++; if(j == m) return i; } return -1; }\n"
+"static inline double rt_includes(const char *s, const char *t){ return rt_indexof(s, t) >= 0; }\n"
+"static inline const char *rt_upper(const char *s){ char *t = rt_tmp(); int i = 0; for(; s[i] && i < SB_CAP - 1; i++) t[i] = (s[i] >= 'a' && s[i] <= 'z') \? (char)(s[i] - 32) : s[i]; t[i] = 0; return t; }\n"
+"static inline const char *rt_lower(const char *s){ char *t = rt_tmp(); int i = 0; for(; s[i] && i < SB_CAP - 1; i++) t[i] = (s[i] >= 'A' && s[i] <= 'Z') \? (char)(s[i] + 32) : s[i]; t[i] = 0; return t; }\n"
+"static inline const char *rt_trim(const char *s){ int a = 0, b = rt_strlen(s); while(a < b && (s[a] == ' ' || s[a] == '\\t' || s[a] == '\\n' || s[a] == '\\r')) a++; while(b > a && (s[b - 1] == ' ' || s[b - 1] == '\\t' || s[b - 1] == '\\n' || s[b - 1] == '\\r')) b--; return rt_slice(s, a, b, 1); }\n"
+"static inline const char *rt_ctext(const uint32_t r[4]){ char *t = rt_tmp(); for(int i = 0; i < 16; i++){ unsigned char c = (unsigned char)(r[i / 4] >> (8 * (i % 4))); t[i] = (c >= 32 && c < 127) \? (char)c : '.'; } t[16] = 0; return t; }\n"
+"#define RT_IX(i, n) rt_ix(rt_L(i), (n))\n"
+"#define RT_RGB(r, g, b) ((((uint32_t)rt_L(r) & 255) << 16) | (((uint32_t)rt_L(g) & 255) << 8) | ((uint32_t)rt_L(b) & 255))\n"
+"\n"
+"/* ---------------------------------------------------------------- platform part */\n"
+"void rt_putc(char c);\n"
+"static inline void sb_print(void){ for(int i = 0; rt_sb[i]; i++) rt_putc(rt_sb[i]); rt_putc('\\n'); }\n"
+"void rt_panic(const char *msg) __attribute__((noreturn));\n"
+"void rt_stop(void) __attribute__((noreturn));\n"
+"static inline int rt_ix(long long i, int n){ if(i < 0 || i >= n) rt_panic(\"Index out of range\"); return (int)i; }\n"
+"uint32_t rt_in8(long long p); uint32_t rt_in16(long long p); uint32_t rt_in32(long long p);\n"
+"void rt_out8(long long p, long long v); void rt_out16(long long p, long long v); void rt_out32(long long p, long long v);\n"
+"double rt_ram_r(long long addr, int size); void rt_ram_w(long long addr, int size, uint64_t v);\n"
+"long long rt_alloc(long long n); void rt_free(long long addr); void rt_copy(long long dst, long long src, long long n);\n"
+"void rt_cpu_halt(void); void rt_poweroff(void) __attribute__((noreturn)); void rt_reset(void) __attribute__((noreturn)); uint64_t rt_tick(void); void rt_cpuid(long long leaf, long long sub, uint32_t r[4]); const char *rt_vendor(uint32_t r[4]);\n"
+"void rt_irq_enable(int on); void rt_irq_set(long long n, void (*fn)(void)); void rt_irq_raise(long long n); void rt_irq_timer(long long n, long long ms);\n"
+"void rt_res(long long w, long long h); void rt_clear(uint32_t c); void rt_pixel(long long x, long long y, uint32_t c);\n"
+"void rt_rect(long long x, long long y, long long w, long long h, uint32_t c, int line); void rt_line(long long x0, long long y0, long long x1, long long y1, uint32_t c);\n"
+"void rt_circle(long long x, long long y, long long r, uint32_t c, int fill); void rt_text(long long x, long long y, const char *s, uint32_t c, long long size); void rt_present(void);\n"
+"void rt_on_key(const char *sub, void (*fn)(void)); void rt_on_mouse(const char *sub, void (*fn)(void)); void rt_on_timer(long long ms, void (*fn)(void));\n"
+"void rt_idle(void); void rt_wait_ms(double ms); void rt_wait_key(void); void rt_sound(double freq, double ms);\n"
+"extern double rt_mx, rt_my, rt_mb; extern char rt_key[16]; double rt_keydown(const char *name);\n"
+"void log_main(void);\n"
+"#endif\n"},
+{"rt_kernel.c",
+"/* rt_kernel.c - bare-metal runtime (x86-64) for programs compiled by `logl --bare`.\n"
+"   Serial COM1 + console (VGA text or framebuffer), PIC/PIT, PS/2 keyboard and mouse, heap, software canvas, event loop. */\n"
+"#include \"rt.h\"\n"
+"#include \"font.h\"\n"
+"\n"
+"extern char _end[];\n"
+"extern void *isr_table[256];\n"
+"void *memset(void *d, int c, size_t n){ void *r = d; __asm__ volatile(\"rep stosb\" : \"+D\"(d), \"+c\"(n) : \"a\"(c) : \"memory\"); return r; }\n"
+"void *memcpy(void *d, const void *s, size_t n){ void *r = d; __asm__ volatile(\"rep movsb\" : \"+D\"(d), \"+S\"(s), \"+c\"(n) : : \"memory\"); return r; }\n"
+"void *memmove(void *d, const void *s, size_t n){\n"
+"  if((uintptr_t)d <= (uintptr_t)s || (uintptr_t)d >= (uintptr_t)s + n) return memcpy(d, s, n);\n"
+"  unsigned char *dd = (unsigned char *)d + n; const unsigned char *ss = (const unsigned char *)s + n; while(n--) *--dd = *--ss; return d;\n"
+"}\n"
+"int memcmp(const void *a, const void *b, size_t n){ const unsigned char *x = a, *y = b; while(n--){ if(*x != *y) return *x - *y; x++; y++; } return 0; }\n"
+"\n"
+"static inline void outb(uint16_t p, uint8_t v){ __asm__ volatile(\"outb %0,%1\" : : \"a\"(v), \"Nd\"(p)); }\n"
+"static inline void outw(uint16_t p, uint16_t v){ __asm__ volatile(\"outw %0,%1\" : : \"a\"(v), \"Nd\"(p)); }\n"
+"static inline void outl(uint16_t p, uint32_t v){ __asm__ volatile(\"outl %0,%1\" : : \"a\"(v), \"Nd\"(p)); }\n"
+"static inline uint8_t inb(uint16_t p){ uint8_t v; __asm__ volatile(\"inb %1,%0\" : \"=a\"(v) : \"Nd\"(p)); return v; }\n"
+"static inline uint16_t inw(uint16_t p){ uint16_t v; __asm__ volatile(\"inw %1,%0\" : \"=a\"(v) : \"Nd\"(p)); return v; }\n"
+"static inline uint32_t inl(uint16_t p){ uint32_t v; __asm__ volatile(\"inl %1,%0\" : \"=a\"(v) : \"Nd\"(p)); return v; }\n"
+"uint32_t rt_in8(long long p){ return inb((uint16_t)p); } uint32_t rt_in16(long long p){ return inw((uint16_t)p); } uint32_t rt_in32(long long p){ return inl((uint16_t)p); }\n"
+"void rt_out8(long long p, long long v){ outb((uint16_t)p, (uint8_t)v); } void rt_out16(long long p, long long v){ outw((uint16_t)p, (uint16_t)v); } void rt_out32(long long p, long long v){ outl((uint16_t)p, (uint32_t)v); }\n"
+"static inline void io_wait(void){ outb(0x80, 0); }\n"
+"\n"
+"/* ---------------------------------------------------------------- serial (COM1) */\n"
+"static void ser_init(void){ outb(0x3F9, 0); outb(0x3FB, 0x80); outb(0x3F8, 1); outb(0x3F9, 0); outb(0x3FB, 3); outb(0x3FA, 0xC7); outb(0x3FC, 0x0B); }\n"
+"static void ser_put(char c){ for(int i = 0; i < 100000 && !(inb(0x3FD) & 0x20); i++) ; outb(0x3F8, (uint8_t)c); }\n"
+"\n"
+"/* ---------------------------------------------------------------- video: framebuffer, BGA, VGA text */\n"
+"static uint8_t *fb; static uint32_t fb_w, fb_h, fb_pitch; static int fb_ok;\n"
+"static uint16_t *vga = (uint16_t *)0xB8000; static int vx, vy;\n"
+"static int con_fb = 1;                     /* console draws on the framebuffer until the program takes the screen */\n"
+"static int cx, cy;                         /* console cursor (cells) */\n"
+"static uint32_t pci_rd(int b, int d, int f, int o){ outl(0xCF8, 0x80000000u | (uint32_t)(b << 16) | (uint32_t)(d << 11) | (uint32_t)(f << 8) | (uint32_t)(o & 0xFC)); return inl(0xCFC); }\n"
+"static uint32_t bga_base;\n"
+"static void bga_w(int i, int v){ outw(0x1CE, (uint16_t)i); outw(0x1CF, (uint16_t)v); }\n"
+"static int bga_find(void){\n"
+"  for(int b = 0; b < 4; b++) for(int d = 0; d < 32; d++){\n"
+"    uint32_t id = pci_rd(b, d, 0, 0); if(id == 0xFFFFFFFFu) continue;\n"
+"    if(id == 0x11111234u || id == 0xBEEF80EEu){ bga_base = pci_rd(b, d, 0, 0x10) & ~0xFu; return bga_base != 0; }\n"
+"  }\n"
+"  return 0;\n"
+"}\n"
+"static int bga_mode(int w, int h){\n"
+"  if(!bga_base) return 0; outw(0x1CE, 0); if((inw(0x1CF) & 0xFFF0) != 0xB0C0) return 0;\n"
+"  bga_w(4, 0); bga_w(1, w); bga_w(2, h); bga_w(3, 32); bga_w(6, w); bga_w(7, h); bga_w(8, 0); bga_w(9, 0); bga_w(4, 0x41);\n"
+"  fb = (uint8_t *)(uintptr_t)bga_base; fb_w = (uint32_t)w; fb_h = (uint32_t)h; fb_pitch = (uint32_t)w * 4; fb_ok = 1; return 1;\n"
+"}\n"
+"static void fb_fill(uint32_t c){ for(uint32_t y = 0; y < fb_h; y++){ uint32_t *r = (uint32_t *)(fb + (size_t)y * fb_pitch); for(uint32_t x = 0; x < fb_w; x++) r[x] = c; } }\n"
+"static void fb_glyph(uint32_t x, uint32_t y, unsigned ch, uint32_t c, uint32_t bg, int sc){\n"
+"  if(ch < 0x20 || ch > 0xFF || (ch >= 0x7F && ch < 0xA0)) ch = '\?'; const unsigned char *g = NW_FONT[ch - 0x20];\n"
+"  for(int j = 0; j < 16; j++) for(int i = 0; i < 8; i++){\n"
+"    uint32_t col = (g[j] & (0x80 >> i)) \? c : bg;\n"
+"    for(int a = 0; a < sc; a++) for(int b = 0; b < sc; b++){ uint32_t xx = x + (uint32_t)(i * sc + b), yy = y + (uint32_t)(j * sc + a); if(xx < fb_w && yy < fb_h) *(uint32_t *)(fb + (size_t)yy * fb_pitch + xx * 4) = col; }\n"
+"  }\n"
+"}\n"
+"static void con_scroll_fb(void){\n"
+"  uint32_t rows = fb_h / 16 * 16; memmove(fb, fb + (size_t)16 * fb_pitch, (size_t)(rows - 16) * fb_pitch);\n"
+"  for(uint32_t y = rows - 16; y < rows; y++){ uint32_t *r = (uint32_t *)(fb + (size_t)y * fb_pitch); for(uint32_t x = 0; x < fb_w; x++) r[x] = 0; }\n"
+"}\n"
+"static void con_put(char c){\n"
+"  if(con_fb && fb_ok){\n"
+"    uint32_t cols = fb_w / 8, rows = fb_h / 16;\n"
+"    if(c == '\\n'){ cx = 0; cy++; } else if(c == '\\r') cx = 0; else if(c == '\\b'){ if(cx) cx--; fb_glyph((uint32_t)cx * 8, (uint32_t)cy * 16, ' ', 0, 0, 1); }\n"
+"    else { if((uint32_t)cx >= cols){ cx = 0; cy++; } if((uint32_t)cy >= rows){ con_scroll_fb(); cy = (int)rows - 1; } fb_glyph((uint32_t)cx * 8, (uint32_t)cy * 16, (unsigned char)c, 0xE0E0E0, 0, 1); cx++; }\n"
+"    if((uint32_t)cy >= rows){ con_scroll_fb(); cy = (int)rows - 1; }\n"
+"  } else if(!fb_ok){\n"
+"    if(c == '\\n'){ vx = 0; vy++; } else if(c == '\\r') vx = 0; else if(c == '\\b'){ if(vx) vx--; vga[vy * 80 + vx] = 0x0720; }\n"
+"    else { if(vx >= 80){ vx = 0; vy++; } if(vy >= 25){ memmove(vga, vga + 80, 24 * 80 * 2); for(int i = 0; i < 80; i++) vga[24 * 80 + i] = 0x0720; vy = 24; } vga[vy * 80 + vx] = (uint16_t)(0x0700 | (unsigned char)c); vx++; }\n"
+"    if(vy >= 25){ memmove(vga, vga + 80, 24 * 80 * 2); for(int i = 0; i < 80; i++) vga[24 * 80 + i] = 0x0720; vy = 24; }\n"
+"  }\n"
+"}\n"
+"void rt_putc(char c){ if(c == '\\n') ser_put('\\r'); ser_put(c); con_put(c); }\n"
+"static void puts_(const char *s){ while(*s) rt_putc(*s++); }\n"
+"\n"
+"/* ---------------------------------------------------------------- stop / panic / power */\n"
+"static void halt_forever(void) __attribute__((noreturn));\n"
+"static void halt_forever(void){ for(;;) __asm__ volatile(\"cli; hlt\"); }\n"
+"void rt_poweroff(void) __attribute__((noreturn));\n"
+"void rt_poweroff(void){ outw(0x604, 0x2000); outw(0xB004, 0x2000); outw(0x4004, 0x3400); outw(0x600, 0x2001); halt_forever(); }\n"
+"void rt_reset(void) __attribute__((noreturn));\n"
+"void rt_reset(void){ __asm__ volatile(\"cli\"); for(int i = 0; i < 100000; i++){ if(!(inb(0x64) & 2)) break; } outb(0x64, 0xFE); halt_forever(); }\n"
+"void rt_stop(void){ puts_(\"[stop]\\n\"); rt_poweroff(); }\n"
+"void rt_panic(const char *m){ __asm__ volatile(\"cli\"); puts_(\"\\nPANIC: \"); puts_(m); puts_(\"\\n\"); halt_forever(); }\n"
+"static void hex_(uint64_t v){ char t[19]; t[0] = '0'; t[1] = 'x'; for(int i = 0; i < 16; i++) t[2 + i] = \"0123456789abcdef\"[(v >> (60 - 4 * i)) & 15]; t[18] = 0; puts_(t); }\n"
+"\n"
+"/* ---------------------------------------------------------------- heap */\n"
+"typedef struct HB { size_t size; int free; } HB;\n"
+"static uintptr_t heap_lo, heap_hi;\n"
+"static void heap_init(uintptr_t lo, uintptr_t hi){ heap_lo = (lo + 4095) & ~(uintptr_t)4095; heap_hi = hi & ~(uintptr_t)15; HB *b = (HB *)heap_lo; b->size = heap_hi - heap_lo - sizeof(HB); b->free = 1; }\n"
+"static void *kalloc(size_t n){\n"
+"  n = (n + 15) & ~(size_t)15; if(!n) n = 16;\n"
+"  for(uintptr_t p = heap_lo; p + sizeof(HB) <= heap_hi; ){\n"
+"    HB *b = (HB *)p;\n"
+"    if(b->free && b->size >= n){\n"
+"      if(b->size >= n + sizeof(HB) + 16){ HB *r = (HB *)(p + sizeof(HB) + n); r->size = b->size - n - sizeof(HB); r->free = 1; b->size = n; }\n"
+"      b->free = 0; return (void *)(p + sizeof(HB));\n"
+"    }\n"
+"    p += sizeof(HB) + b->size;\n"
+"  }\n"
+"  return 0;\n"
+"}\n"
+"static void kfree(void *q){\n"
+"  if(!q) return; HB *b = (HB *)((uintptr_t)q - sizeof(HB)); b->free = 1;\n"
+"  for(uintptr_t p = heap_lo; p + sizeof(HB) <= heap_hi; ){   /* merge neighbours */\n"
+"    HB *x = (HB *)p; uintptr_t nx = p + sizeof(HB) + x->size;\n"
+"    if(x->free && nx + sizeof(HB) <= heap_hi && ((HB *)nx)->free){ x->size += sizeof(HB) + ((HB *)nx)->size; continue; }\n"
+"    p = nx;\n"
+"  }\n"
+"}\n"
+"long long rt_alloc(long long n){ if(n <= 0) rt_panic(\"Ram:Alloc: invalid Size\"); void *p = kalloc((size_t)n); if(!p) rt_panic(\"Ram:Alloc: out of memory\"); memset(p, 0, (size_t)n); return (long long)(uintptr_t)p; }\n"
+"void rt_free(long long a){ kfree((void *)(uintptr_t)a); }\n"
+"void rt_copy(long long d, long long s, long long n){ memmove((void *)(uintptr_t)d, (void *)(uintptr_t)s, (size_t)n); }\n"
+"double rt_ram_r(long long a, int n){\n"
+"  volatile void *p = (volatile void *)(uintptr_t)a;\n"
+"  switch(n){ case 1: return (double)*(volatile uint8_t *)p; case 2: return (double)*(volatile uint16_t *)p; case 4: return (double)*(volatile uint32_t *)p; case 8: return (double)*(volatile uint64_t *)p; }\n"
+"  rt_panic(\"Ram: Size must be 1, 2, 4 or 8\");\n"
+"}\n"
+"void rt_ram_w(long long a, int n, uint64_t v){\n"
+"  volatile void *p = (volatile void *)(uintptr_t)a;\n"
+"  switch(n){ case 1: *(volatile uint8_t *)p = (uint8_t)v; return; case 2: *(volatile uint16_t *)p = (uint16_t)v; return; case 4: *(volatile uint32_t *)p = (uint32_t)v; return; case 8: *(volatile uint64_t *)p = v; return; }\n"
+"  rt_panic(\"Ram: Size must be 1, 2, 4 or 8\");\n"
+"}\n"
+"\n"
+"/* ---------------------------------------------------------------- CPU */\n"
+"void rt_cpu_halt(void){ __asm__ volatile(\"hlt\"); }\n"
+"uint64_t rt_tick(void){ uint32_t lo, hi; __asm__ volatile(\"rdtsc\" : \"=a\"(lo), \"=d\"(hi)); return ((uint64_t)hi << 32) | lo; }\n"
+"void rt_cpuid(long long leaf, long long sub, uint32_t r[4]){ __asm__ volatile(\"cpuid\" : \"=a\"(r[0]), \"=b\"(r[1]), \"=c\"(r[2]), \"=d\"(r[3]) : \"a\"((uint32_t)leaf), \"c\"((uint32_t)sub)); }\n"
+"const char *rt_vendor(uint32_t r[4]){ static char v[13]; uint32_t w[3] = {r[1], r[3], r[2]}; for(int i = 0; i < 12; i++) v[i] = (char)(w[i / 4] >> (8 * (i % 4))); v[12] = 0; return v; }\n"
+"\n"
+"/* ---------------------------------------------------------------- interrupts */\n"
+"typedef struct { uint64_t r15, r14, r13, r12, r11, r10, r9, r8, rdi, rsi, rbp, rbx, rdx, rcx, rax, vec, err, rip, cs, rflags, rsp, ss; } Frame;\n"
+"typedef struct { uint16_t lo, sel; uint8_t ist, attr; uint16_t mid; uint32_t hi, zero; } __attribute__((packed)) Gate;\n"
+"static Gate idt[256];\n"
+"static void (*ufn[256])(void); static uint8_t upend[256]; static int uon = 1, upending;\n"
+"static volatile uint64_t ticks_ms;\n"
+"static uint32_t tperiod[256], tcount[256]; static int ntm;\n"
+"static void pic_init(void){\n"
+"  outb(0x20, 0x11); io_wait(); outb(0xA0, 0x11); io_wait(); outb(0x21, 0x20); io_wait(); outb(0xA1, 0x28); io_wait();\n"
+"  outb(0x21, 4); io_wait(); outb(0xA1, 2); io_wait(); outb(0x21, 1); io_wait(); outb(0xA1, 1); io_wait(); outb(0x21, 0xF8); outb(0xA1, 0xEF);   /* IRQ0 timer, IRQ1 keyboard, IRQ2 cascade, IRQ12 mouse */\n"
+"}\n"
+"static void idt_init(void){\n"
+"  for(int i = 0; i < 256; i++){ uint64_t a = (uint64_t)(uintptr_t)isr_table[i]; idt[i].lo = (uint16_t)a; idt[i].sel = 8; idt[i].ist = 0; idt[i].attr = 0x8E; idt[i].mid = (uint16_t)(a >> 16); idt[i].hi = (uint32_t)(a >> 32); idt[i].zero = 0; }\n"
+"  struct { uint16_t l; uint64_t b; } __attribute__((packed)) p = { sizeof idt - 1, (uint64_t)(uintptr_t)idt };\n"
+"  __asm__ volatile(\"lidt %0\" : : \"m\"(p));\n"
+"}\n"
+"static void pit_init(void){ uint16_t d = 1193; outb(0x43, 0x34); outb(0x40, (uint8_t)d); outb(0x40, (uint8_t)(d >> 8)); }   /* ~1000 Hz */\n"
+"static void kbd_irq(void); static void mouse_irq(void);\n"
+"static void call_user(int v){ if(!ufn[v]) return; if(!uon){ upend[v] = 1; upending = 1; return; } ufn[v](); }\n"
+"void isr_dispatch(Frame *f){\n"
+"  int v = (int)f->vec;\n"
+"  if(v < 32){\n"
+"    if(ufn[v]){ ufn[v](); return; }\n"
+"    puts_(\"\\nEXCEPTION \"); { char t[4] = {(char)('0' + v / 10), (char)('0' + v % 10), 0}; puts_(t); } puts_(\" rip=\"); hex_(f->rip); puts_(\" err=\"); hex_(f->err); puts_(\"\\n\");\n"
+"    if(v == 14){ uint64_t cr2; __asm__ volatile(\"mov %%cr2,%0\" : \"=r\"(cr2)); puts_(\"cr2=\"); hex_(cr2); puts_(\"\\n\"); }\n"
+"    halt_forever();\n"
+"  }\n"
+"  if(v == 32){\n"
+"    ticks_ms++;\n"
+"    if(ntm) for(int i = 0; i < 256; i++) if(tperiod[i] && ++tcount[i] >= tperiod[i]){ tcount[i] = 0; call_user(i); }\n"
+"  } else if(v == 33) kbd_irq(); else if(v == 44) mouse_irq();\n"
+"  if(v >= 32 && v < 48){ if(v >= 40) outb(0xA0, 0x20); outb(0x20, 0x20); }\n"
+"  if(v != 32) call_user(v);          /* vector 32 is reserved for Irq:Timer (handled above) */\n"
+"}\n"
+"void rt_irq_enable(int on){ uon = on; if(on && upending){ upending = 0; for(int i = 0; i < 256; i++) if(upend[i]){ upend[i] = 0; if(ufn[i]) ufn[i](); } } }\n"
+"void rt_irq_set(long long n, void (*fn)(void)){ if(n < 0 || n > 255) rt_panic(\"Irq: N must be between 0 and 255\"); ufn[n] = fn; if(!fn){ if(tperiod[n]){ tperiod[n] = 0; ntm--; } } }\n"
+"void rt_irq_raise(long long n){ if(n < 0 || n > 255) rt_panic(\"Irq: N must be between 0 and 255\"); call_user((int)n); }\n"
+"void rt_irq_timer(long long n, long long ms){\n"
+"  if(n < 0 || n > 255) rt_panic(\"Irq: N must be between 0 and 255\");\n"
+"  if(ms <= 0){ if(tperiod[n]){ tperiod[n] = 0; ntm--; } return; }\n"
+"  if(!tperiod[n]) ntm++; tperiod[n] = (uint32_t)ms; tcount[n] = 0;\n"
+"}\n"
+"\n"
+"/* ---------------------------------------------------------------- keyboard + mouse */\n"
+"double rt_mx, rt_my, rt_mb; char rt_key[16];\n"
+"typedef struct { char key[16]; int down; } KEv; typedef struct { int kind; int x, y, b; } MEv;\n"
+"static KEv kq[64]; static volatile int kqh, kqt; static MEv mq[64]; static volatile int mqh, mqt;\n"
+"static const char *const SC[128] = {0,\"Escape\",\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"0\",\"-\",\"=\",\"Backspace\",\"Tab\",\"q\",\"w\",\"e\",\"r\",\"t\",\"y\",\"u\",\"i\",\"o\",\"p\",\"[\",\"]\",\"Enter\",\"Control\",\"a\",\"s\",\"d\",\"f\",\"g\",\"h\",\"j\",\"k\",\"l\",\";\",\"'\",\"`\",\"Shift\",\"\\\\\",\"z\",\"x\",\"c\",\"v\",\"b\",\"n\",\"m\",\",\",\".\",\"/\",\"Shift\",\"*\",\"Alt\",\" \",\"CapsLock\",\"F1\",\"F2\",\"F3\",\"F4\",\"F5\",\"F6\",\"F7\",\"F8\",\"F9\",\"F10\",\"NumLock\",\"ScrollLock\",\"Home\",\"ArrowUp\",\"PageUp\",\"-\",\"ArrowLeft\",\"5\",\"ArrowRight\",\"+\",\"End\",\"ArrowDown\",\"PageDown\",\"Insert\",\"Delete\",0,0,0,\"F11\",\"F12\"};\n"
+"static const char SHF[] = \"!@#$%^&*()\";\n"
+"static int shift_, ext_, caps_;\n"
+"static void kpush(const char *k, int down){ int n = (kqt + 1) & 63; if(n == kqh) return; int i = 0; while(k[i] && i < 15){ kq[kqt].key[i] = k[i]; i++; } kq[kqt].key[i] = 0; kq[kqt].down = down; kqt = n; }\n"
+"static void kbd_irq(void){\n"
+"  uint8_t s = inb(0x60);\n"
+"  if(s == 0xE0){ ext_ = 1; return; }\n"
+"  int down = !(s & 0x80); int code = s & 0x7F; const char *k = code < 128 \? SC[code] : 0;\n"
+"  if(ext_){\n"
+"    ext_ = 0;\n"
+"    switch(code){ case 0x48: k = \"ArrowUp\"; break; case 0x50: k = \"ArrowDown\"; break; case 0x4B: k = \"ArrowLeft\"; break; case 0x4D: k = \"ArrowRight\"; break;\n"
+"      case 0x47: k = \"Home\"; break; case 0x4F: k = \"End\"; break; case 0x49: k = \"PageUp\"; break; case 0x51: k = \"PageDown\"; break; case 0x52: k = \"Insert\"; break; case 0x53: k = \"Delete\"; break;\n"
+"      case 0x1C: k = \"Enter\"; break; case 0x1D: k = \"Control\"; break; case 0x38: k = \"Alt\"; break; case 0x35: k = \"/\"; break; default: k = 0; }\n"
+"  }\n"
+"  if(!k) return;\n"
+"  if(k[0] == 'S' && k[1] == 'h'){ shift_ = down; kpush(\"Shift\", down); return; }\n"
+"  if(k[0] == 'C' && k[1] == 'a' && down){ caps_ = !caps_; }\n"
+"  char t[2] = {k[0], 0};\n"
+"  if(k[1] == 0){\n"
+"    if(k[0] >= 'a' && k[0] <= 'z'){ if(shift_ ^ caps_) t[0] = (char)(k[0] - 32); }\n"
+"    else if(shift_){\n"
+"      if(k[0] >= '1' && k[0] <= '0' + 9) t[0] = SHF[k[0] - '1']; else if(k[0] == '0') t[0] = ')';\n"
+"      else switch(k[0]){ case '-': t[0] = '_'; break; case '=': t[0] = '+'; break; case '[': t[0] = '{'; break; case ']': t[0] = '}'; break; case ';': t[0] = ':'; break; case '\\'': t[0] = '\"'; break; case '`': t[0] = '~'; break; case '\\\\': t[0] = '|'; break; case ',': t[0] = '<'; break; case '.': t[0] = '>'; break; case '/': t[0] = '\?'; break; }\n"
+"    }\n"
+"    kpush(t, down);\n"
+"  } else kpush(k, down);\n"
+"}\n"
+"static int m_state, m_b0, m_dx; static int mdirty_x, mdirty_y;\n"
+"static void mpush(int kind, int b){ int n = (mqt + 1) & 63; if(n == mqh) return; mq[mqt].kind = kind; mq[mqt].x = (int)rt_mx; mq[mqt].y = (int)rt_my; mq[mqt].b = b; mqt = n; }\n"
+"static int cvw = 0, cvh = 0;\n"
+"static void mouse_irq(void){\n"
+"  uint8_t d = inb(0x60);\n"
+"  if(m_state == 0){ if(!(d & 8)) return; m_b0 = d; m_state = 1; return; }\n"
+"  if(m_state == 1){ m_dx = (int8_t)d; m_state = 2; return; }\n"
+"  m_state = 0; int dy = (int8_t)d; int dx = m_dx; if(m_b0 & 0x40) dx = 0; if(m_b0 & 0x80) dy = 0;\n"
+"  int ox = (int)rt_mx, oy = (int)rt_my; int w = cvw \? cvw : (int)fb_w, h = cvh \? cvh : (int)fb_h;\n"
+"  rt_mx += dx; rt_my -= dy; if(rt_mx < 0) rt_mx = 0; if(rt_my < 0) rt_my = 0; if(rt_mx > w - 1) rt_mx = w - 1; if(rt_my > h - 1) rt_my = h - 1;\n"
+"  if((int)rt_mx != ox || (int)rt_my != oy) mpush(0, 0);\n"
+"  static int pb; int nb = m_b0 & 3; if(nb != pb){ int ch = nb ^ pb; if(ch & nb) mpush(1, (nb & 2) \? 2 : 1); if(ch & ~nb) mpush(2, 0); pb = nb; }\n"
+"  (void)mdirty_x; (void)mdirty_y;\n"
+"}\n"
+"static void kbc_wait_w(void){ for(int i = 0; i < 100000 && (inb(0x64) & 2); i++) ; }\n"
+"static void kbc_wait_r(void){ for(int i = 0; i < 100000 && !(inb(0x64) & 1); i++) ; }\n"
+"static void mouse_cmd(uint8_t c){ kbc_wait_w(); outb(0x64, 0xD4); kbc_wait_w(); outb(0x60, c); kbc_wait_r(); (void)inb(0x60); }\n"
+"static void ps2_init(void){\n"
+"  kbc_wait_w(); outb(0x64, 0xA8); kbc_wait_w(); outb(0x64, 0x20); kbc_wait_r(); uint8_t cfg = inb(0x60); cfg |= 3; cfg &= (uint8_t)~0x10; cfg &= (uint8_t)~0x20;\n"
+"  kbc_wait_w(); outb(0x64, 0x60); kbc_wait_w(); outb(0x60, cfg);\n"
+"  mouse_cmd(0xF6); mouse_cmd(0xF4);\n"
+"  while(inb(0x64) & 1) (void)inb(0x60);\n"
+"}\n"
+"static char kdn[16][16]; static int kdc;\n"
+"double rt_keydown(const char *n){ for(int i = 0; i < kdc; i++) if(rt_streq(kdn[i], n)) return 1; return 0; }\n"
+"static void kd_set(const char *n, int down){\n"
+"  for(int i = 0; i < kdc; i++) if(rt_streq(kdn[i], n)){ if(!down){ kdn[i][0] = kdn[kdc - 1][0]; rt_scpy(kdn[i], 16, kdn[kdc - 1]); kdc--; } return; }\n"
+"  if(down && kdc < 16) rt_scpy(kdn[kdc++], 16, n);\n"
+"}\n"
+"\n"
+"/* ---------------------------------------------------------------- event handlers */\n"
+"typedef struct { int mode; void (*fn)(void); } EH;\n"
+"static EH keh[16], meh[16]; static int nk, nm_;\n"
+"typedef struct { uint32_t every; uint64_t next; void (*fn)(void); } TH; static TH th[16]; static int nt;\n"
+"static int mode_of(const char *s, int mouse){ if(!s[0]) return 0; char c = (char)(s[0] | 32); if(mouse) return c == 'm' \? 1 : c == 'd' \? 2 : 3; return c == 'd' \? 2 : 3; }\n"
+"void rt_on_key(const char *sub, void (*fn)(void)){ if(nk < 16){ keh[nk].mode = mode_of(sub, 0); keh[nk++].fn = fn; } }\n"
+"void rt_on_mouse(const char *sub, void (*fn)(void)){ if(nm_ < 16){ meh[nm_].mode = mode_of(sub, 1); meh[nm_++].fn = fn; } }\n"
+"void rt_on_timer(long long ms, void (*fn)(void)){ if(nt < 16){ th[nt].every = (uint32_t)(ms < 10 \? 10 : ms); th[nt].next = ticks_ms + th[nt].every; th[nt++].fn = fn; } }\n"
+"static void canvas_flush(void);\n"
+"static int poll_busy;\n"
+"static void rt_poll(void){\n"
+"  if(poll_busy) return; poll_busy = 1;\n"
+"  if(upending && uon) rt_irq_enable(1);\n"
+"  while(kqh != kqt){\n"
+"    KEv e = kq[kqh]; kqh = (kqh + 1) & 63; kd_set(e.key, e.down);\n"
+"    rt_scpy(rt_key, 16, e.key);\n"
+"    for(int i = 0; i < nk; i++) if(keh[i].mode == 0 || keh[i].mode == (e.down \? 2 : 3)) keh[i].fn();\n"
+"  }\n"
+"  while(mqh != mqt){\n"
+"    MEv e = mq[mqh]; mqh = (mqh + 1) & 63; rt_mx = e.x; rt_my = e.y; if(e.kind == 1) rt_mb = e.b; else if(e.kind == 2) rt_mb = 0;\n"
+"    for(int i = 0; i < nm_; i++) if(meh[i].mode == 0 || meh[i].mode == e.kind + 1) meh[i].fn();\n"
+"  }\n"
+"  for(int i = 0; i < nt; i++) if(ticks_ms >= th[i].next){ th[i].next = ticks_ms + th[i].every; th[i].fn(); }\n"
+"  canvas_flush(); poll_busy = 0;\n"
+"}\n"
+"void rt_idle(void){ rt_poll(); __asm__ volatile(\"hlt\"); }\n"
+"void rt_wait_ms(double ms){ uint64_t end = ticks_ms + (ms > 0 \? (uint64_t)ms : 0); do { rt_poll(); __asm__ volatile(\"hlt\"); } while(ticks_ms < end); }\n"
+"void rt_wait_key(void){ int h = kqh; (void)h; for(;;){ while(kqh != kqt){ KEv e = kq[kqh]; kqh = (kqh + 1) & 63; kd_set(e.key, e.down); if(e.down && e.key[0] != 'S' && e.key[0] != 'C' && e.key[0] != 'A') return; } rt_poll(); __asm__ volatile(\"hlt\"); } }\n"
+"void rt_sound(double f, double ms){\n"
+"  if(f >= 20){ uint32_t d = (uint32_t)(1193180.0 / f); outb(0x43, 0xB6); outb(0x42, (uint8_t)d); outb(0x42, (uint8_t)(d >> 8)); outb(0x61, inb(0x61) | 3); }\n"
+"  rt_wait_ms(ms); outb(0x61, inb(0x61) & 0xFC);\n"
+"}\n"
+"\n"
+"/* ---------------------------------------------------------------- canvas (Screen:*) */\n"
+"static uint32_t *bb; static int bw, bh, bdirty;\n"
+"void rt_res(long long w, long long h){\n"
+"  if(w < 8) w = 8; if(h < 8) h = 8; if(w > 4096 || h > 2400) rt_panic(\"Screen:Resolution is too large\");\n"
+"  if(!fb_ok || !bga_base || fb_w != (uint32_t)w || fb_h != (uint32_t)h){ if(bga_base && (fb_w != (uint32_t)w || fb_h != (uint32_t)h)) bga_mode((int)w, (int)h); }\n"
+"  if(!fb_ok) return;\n"
+"  if(bb) kfree(bb);\n"
+"  bb = kalloc((size_t)w * (size_t)h * 4); if(!bb) rt_panic(\"Screen:Resolution: out of memory\");\n"
+"  memset(bb, 0, (size_t)w * (size_t)h * 4); bw = (int)w; bh = (int)h; cvw = bw; cvh = bh; con_fb = 0; bdirty = 1; rt_mx = bw / 2; rt_my = bh / 2;\n"
+"  if(fb_w != (uint32_t)w || fb_h != (uint32_t)h) fb_fill(0);\n"
+"}\n"
+"static void canvas_flush(void){\n"
+"  if(!bdirty || !bb || !fb_ok) return; bdirty = 0;\n"
+"  uint32_t k = fb_w / (uint32_t)bw; uint32_t k2 = fb_h / (uint32_t)bh; if(k2 < k) k = k2; if(k < 1) k = 1;\n"
+"  uint32_t ox = (fb_w > (uint32_t)bw * k) \? (fb_w - (uint32_t)bw * k) / 2 : 0, oy = (fb_h > (uint32_t)bh * k) \? (fb_h - (uint32_t)bh * k) / 2 : 0;\n"
+"  for(int y = 0; y < bh; y++){\n"
+"    uint32_t py = oy + (uint32_t)y * k; if(py >= fb_h) break;\n"
+"    uint32_t *row = (uint32_t *)(fb + (size_t)py * fb_pitch) + ox;\n"
+"    if(k == 1){ memcpy(row, bb + (size_t)y * (size_t)bw, (size_t)bw * 4); continue; }\n"
+"    for(int x = 0; x < bw; x++){ uint32_t c = bb[(size_t)y * (size_t)bw + (size_t)x]; for(uint32_t i = 0; i < k && ox + (uint32_t)x * k + i < fb_w; i++) row[(uint32_t)x * k + i] = c; }\n"
+"    for(uint32_t j = 1; j < k && py + j < fb_h; j++) memcpy((uint8_t *)row + (size_t)j * fb_pitch, row, (size_t)bw * k * 4 > (size_t)(fb_w - ox) * 4 \? (size_t)(fb_w - ox) * 4 : (size_t)bw * k * 4);\n"
+"  }\n"
+"}\n"
+"void rt_present(void){ bdirty = 1; canvas_flush(); }\n"
+"void rt_clear(uint32_t c){ if(!bb) return; for(long long i = 0; i < (long long)bw * bh; i++) bb[i] = c; bdirty = 1; }\n"
+"void rt_pixel(long long x, long long y, uint32_t c){ if(bb && x >= 0 && y >= 0 && x < bw && y < bh){ bb[(size_t)y * (size_t)bw + (size_t)x] = c; bdirty = 1; } }\n"
+"void rt_rect(long long x, long long y, long long w, long long h, uint32_t c, int line){\n"
+"  if(line){ rt_line(x, y, x + w - 1, y, c); rt_line(x, y + h - 1, x + w - 1, y + h - 1, c); rt_line(x, y, x, y + h - 1, c); rt_line(x + w - 1, y, x + w - 1, y + h - 1, c); return; }\n"
+"  if(!bb) return; long long x0 = x < 0 \? 0 : x, y0 = y < 0 \? 0 : y, x1 = x + w > bw \? bw : x + w, y1 = y + h > bh \? bh : y + h;\n"
+"  for(long long j = y0; j < y1; j++) for(long long i = x0; i < x1; i++) bb[(size_t)j * (size_t)bw + (size_t)i] = c;\n"
+"  bdirty = 1;\n"
+"}\n"
+"void rt_line(long long x0, long long y0, long long x1, long long y1, uint32_t c){\n"
+"  long long dx = x1 > x0 \? x1 - x0 : x0 - x1, dy = y1 > y0 \? y0 - y1 : y1 - y0, sx = x0 < x1 \? 1 : -1, sy = y0 < y1 \? 1 : -1, e = dx + dy;\n"
+"  for(;;){ rt_pixel(x0, y0, c); if(x0 == x1 && y0 == y1) break; long long e2 = 2 * e; if(e2 >= dy){ e += dy; x0 += sx; } if(e2 <= dx){ e += dx; y0 += sy; } }\n"
+"}\n"
+"void rt_circle(long long x, long long y, long long r, uint32_t c, int fill){\n"
+"  if(r < 0) return; for(long long j = -r; j <= r; j++) for(long long i = -r; i <= r; i++){ long long d = i * i + j * j; if(fill \? d <= r * r : (d <= r * r && d > (r - 1) * (r - 1))) rt_pixel(x + i, y + j, c); }\n"
+"}\n"
+"void rt_text(long long x, long long y, const char *s, uint32_t c, long long size){\n"
+"  if(!bb) return; int sc = (int)((size + 4) / 8); if(sc < 1) sc = 1;\n"
+"  for(; *s; s++, x += 8 * sc){\n"
+"    unsigned ch = (unsigned char)*s; if(ch == ' ') continue; if(ch < 0x20 || (ch >= 0x7F && ch < 0xA0)) ch = '\?'; const unsigned char *g = NW_FONT[ch - 0x20];\n"
+"    for(int j = 0; j < 16; j++) for(int i = 0; i < 8; i++) if(g[j] & (0x80 >> i)) for(int a = 0; a < sc; a++) for(int b = 0; b < sc; b++) rt_pixel(x + i * sc + b, y + j * sc + a, c);\n"
+"  }\n"
+"}\n"
+"\n"
+"/* ---------------------------------------------------------------- start */\n"
+"void kmain(uint32_t mbi, uint32_t magic){\n"
+"  ser_init();\n"
+"  uintptr_t hi = 64u << 20;\n"
+"  const uint32_t *mb = (const uint32_t *)(uintptr_t)mbi;\n"
+"  if(magic == 0x2BADB002u && mb){\n"
+"    if(mb[0] & 1) hi = ((uintptr_t)1 << 20) + (uintptr_t)mb[2] * 1024;\n"
+"    if(hi > ((uintptr_t)3 << 30)) hi = (uintptr_t)3 << 30;\n"
+"    if(mb[0] & (1u << 12)){   /* framebuffer info */\n"
+"      uint64_t addr = *(const uint64_t *)(uintptr_t)(mbi + 88); uint32_t pitch = mb[24], w = mb[25], h = mb[26]; uint8_t bpp = *(const uint8_t *)(uintptr_t)(mbi + 108), type = *(const uint8_t *)(uintptr_t)(mbi + 109);\n"
+"      if(type == 1 && bpp == 32 && addr){ fb = (uint8_t *)(uintptr_t)addr; fb_w = w; fb_h = h; fb_pitch = pitch; fb_ok = 1; }\n"
+"    }\n"
+"  }\n"
+"  if(hi > ((uintptr_t)8 << 20)) hi -= (uintptr_t)2 << 20;     /* QEMU/firmware keep tables at the very top of RAM */\n"
+"  heap_init((uintptr_t)_end, hi);\n"
+"  if(bga_find()){ if(!fb_ok) bga_mode(1024, 768); }\n"
+"  if(fb_ok) fb_fill(0);\n"
+"  idt_init(); pic_init(); pit_init(); ps2_init();\n"
+"  __asm__ volatile(\"sti\");\n"
+"  log_main();\n"
+"  for(;;){ rt_idle(); if(!nk && !nm_ && !nt && !ntm && !bb){ puts_(\"[end]\\n\"); rt_poweroff(); } }\n"
+"}\n"},
+{"rt_host.c",
+"/* rt_host.c - runs a --bare program as an ordinary Linux process (for differential tests against the interpreter).\n"
+"   Ports and interrupts are simulated (no hardware), the screen is an in-memory buffer. */\n"
+"#include \"rt.h\"\n"
+"#include <stdio.h>\n"
+"#include <stdlib.h>\n"
+"#include <string.h>\n"
+"double rt_mx, rt_my, rt_mb; char rt_key[16];\n"
+"double rt_keydown(const char *n){ (void)n; return 0; }\n"
+"void rt_putc(char c){ putchar(c); }\n"
+"void rt_panic(const char *m){ fflush(stdout); fprintf(stderr, \"PANIC: %s\\n\", m); exit(3); }\n"
+"void rt_stop(void){ fflush(stdout); exit(0); }\n"
+"static uint32_t portmem[65536];\n"
+"uint32_t rt_in8(long long p){ return portmem[p & 0xFFFF] & 255; } uint32_t rt_in16(long long p){ return portmem[p & 0xFFFF] & 65535; } uint32_t rt_in32(long long p){ return portmem[p & 0xFFFF]; }\n"
+"void rt_out8(long long p, long long v){ portmem[p & 0xFFFF] = (uint32_t)v & 255; } void rt_out16(long long p, long long v){ portmem[p & 0xFFFF] = (uint32_t)v & 65535; } void rt_out32(long long p, long long v){ portmem[p & 0xFFFF] = (uint32_t)v; }\n"
+"double rt_ram_r(long long a, int n){ uint64_t v = 0; memcpy(&v, (void *)(uintptr_t)a, (size_t)n); return (double)v; }\n"
+"void rt_ram_w(long long a, int n, uint64_t v){ memcpy((void *)(uintptr_t)a, &v, (size_t)n); }\n"
+"long long rt_alloc(long long n){ return (long long)(uintptr_t)calloc(1, (size_t)n); }\n"
+"void rt_free(long long a){ free((void *)(uintptr_t)a); }\n"
+"void rt_copy(long long d, long long s, long long n){ memmove((void *)(uintptr_t)d, (void *)(uintptr_t)s, (size_t)n); }\n"
+"void rt_cpu_halt(void){ rt_stop(); }\n"
+"void rt_poweroff(void){ rt_stop(); } void rt_reset(void){ rt_stop(); }\n"
+"uint64_t rt_tick(void){ static uint64_t t; return t += 1000; }\n"
+"void rt_cpuid(long long l, long long s, uint32_t r[4]){ (void)l; (void)s; r[0] = r[1] = r[2] = r[3] = 0; }\n"
+"const char *rt_vendor(uint32_t r[4]){ (void)r; return \"Host\"; }\n"
+"void rt_irq_enable(int on){ (void)on; } void rt_irq_set(long long n, void (*fn)(void)){ (void)n; (void)fn; }\n"
+"void rt_irq_raise(long long n){ (void)n; } void rt_irq_timer(long long n, long long ms){ (void)n; (void)ms; }\n"
+"static uint32_t *fb; static long long fw, fh;\n"
+"void rt_res(long long w, long long h){ free(fb); fw = w; fh = h; fb = calloc((size_t)(w * h), 4); }\n"
+"void rt_clear(uint32_t c){ for(long long i = 0; i < fw * fh; i++) fb[i] = c; }\n"
+"void rt_pixel(long long x, long long y, uint32_t c){ if(fb && x >= 0 && y >= 0 && x < fw && y < fh) fb[y * fw + x] = c; }\n"
+"void rt_rect(long long x, long long y, long long w, long long h, uint32_t c, int line){\n"
+"  if(line){ rt_line(x, y, x + w - 1, y, c); rt_line(x, y + h - 1, x + w - 1, y + h - 1, c); rt_line(x, y, x, y + h - 1, c); rt_line(x + w - 1, y, x + w - 1, y + h - 1, c); return; }\n"
+"  for(long long j = 0; j < h; j++) for(long long i = 0; i < w; i++) rt_pixel(x + i, y + j, c);\n"
+"}\n"
+"void rt_line(long long x0, long long y0, long long x1, long long y1, uint32_t c){\n"
+"  long long dx = x1 > x0 \? x1 - x0 : x0 - x1, dy = y1 > y0 \? y0 - y1 : y1 - y0, sx = x0 < x1 \? 1 : -1, sy = y0 < y1 \? 1 : -1, e = dx + dy;\n"
+"  for(;;){ rt_pixel(x0, y0, c); if(x0 == x1 && y0 == y1) break; long long e2 = 2 * e; if(e2 >= dy){ e += dy; x0 += sx; } if(e2 <= dx){ e += dx; y0 += sy; } }\n"
+"}\n"
+"void rt_circle(long long x, long long y, long long r, uint32_t c, int fill){ for(long long j = -r; j <= r; j++) for(long long i = -r; i <= r; i++){ long long d = i * i + j * j; if(fill \? d <= r * r : (d <= r * r && d > (r - 1) * (r - 1))) rt_pixel(x + i, y + j, c); } }\n"
+"void rt_text(long long x, long long y, const char *s, uint32_t c, long long size){ (void)x; (void)y; (void)s; (void)c; (void)size; }\n"
+"void rt_present(void){}\n"
+"void rt_on_key(const char *s, void (*f)(void)){ (void)s; (void)f; } void rt_on_mouse(const char *s, void (*f)(void)){ (void)s; (void)f; } void rt_on_timer(long long m, void (*f)(void)){ (void)m; (void)f; }\n"
+"void rt_idle(void){} void rt_wait_ms(double ms){ (void)ms; } void rt_wait_key(void){} void rt_sound(double f, double m){ (void)f; (void)m; }\n"
+"int main(void){ log_main(); fflush(stdout); return 0; }\n"},
+{"boot.S",
+"/* boot.S - multiboot1 entry (32-bit) -> long mode -> kmain().  Also the 256 interrupt stubs.\n"
+"   Works with GRUB (\"multiboot /boot/kernel.elf\") and with QEMU \"-kernel\" (after objcopy to elf32-i386, see build.sh). */\n"
+".set MB_MAGIC,    0x1BADB002\n"
+".set MB_FLAGS,    0x00000007            /* page-align modules, memory info, video mode */\n"
+".set MB_CHECKSUM, -(MB_MAGIC + MB_FLAGS)\n"
+"\n"
+".section .multiboot, \"a\"\n"
+".align 4\n"
+".long MB_MAGIC\n"
+".long MB_FLAGS\n"
+".long MB_CHECKSUM\n"
+".long 0, 0, 0, 0, 0                     /* address fields (unused: ELF) */\n"
+".long 0                                 /* linear graphics mode */\n"
+".long 1024, 768, 32\n"
+"\n"
+".section .bootdata, \"aw\", @nobits\n"
+".align 4096\n"
+"pml4:  .skip 4096\n"
+"pdpt:  .skip 4096\n"
+"pd:    .skip 4096 * 4\n"
+".align 16\n"
+".skip 65536\n"
+"stack_top:\n"
+"mb_magic: .skip 4\n"
+"mb_info:  .skip 4\n"
+"\n"
+".section .text\n"
+".code32\n"
+".global _start\n"
+"_start:\n"
+"    cli\n"
+"    mov $stack_top, %esp\n"
+"    mov %eax, mb_magic\n"
+"    mov %ebx, mb_info\n"
+"    /* PML4[0] -> PDPT; PDPT[0..3] -> four page directories of 2 MB pages (identity map of the first 4 GB) */\n"
+"    mov $pdpt, %eax\n"
+"    or $3, %eax\n"
+"    mov %eax, pml4\n"
+"    xor %ecx, %ecx\n"
+"1:  mov %ecx, %eax\n"
+"    shl $12, %eax\n"
+"    add $pd, %eax\n"
+"    or $3, %eax\n"
+"    mov %eax, pdpt(,%ecx,8)\n"
+"    inc %ecx\n"
+"    cmp $4, %ecx\n"
+"    jne 1b\n"
+"    xor %ecx, %ecx\n"
+"2:  mov %ecx, %eax\n"
+"    shl $21, %eax\n"
+"    or $0x83, %eax                      /* present, writable, 2 MB */\n"
+"    cmp $1536, %ecx                     /* >= 3 GB: device memory, uncached */\n"
+"    jb 3f\n"
+"    or $0x18, %eax\n"
+"3:  mov %eax, pd(,%ecx,8)\n"
+"    inc %ecx\n"
+"    cmp $2048, %ecx\n"
+"    jne 2b\n"
+"    mov %cr4, %eax\n"
+"    or $0x620, %eax                     /* PAE, OSFXSR, OSXMMEXCPT */\n"
+"    mov %eax, %cr4\n"
+"    mov $pml4, %eax\n"
+"    mov %eax, %cr3\n"
+"    mov $0xC0000080, %ecx\n"
+"    rdmsr\n"
+"    or $0x100, %eax                     /* LME */\n"
+"    wrmsr\n"
+"    mov %cr0, %eax\n"
+"    and $0xFFFFFFFB, %eax               /* clear EM */\n"
+"    or $0x80000003, %eax                /* PG, MP, PE */\n"
+"    mov %eax, %cr0\n"
+"    lgdt gdt_ptr\n"
+"    ljmp $0x08, $long_entry\n"
+"\n"
+".code64\n"
+"long_entry:\n"
+"    mov $0x10, %ax\n"
+"    mov %ax, %ds\n"
+"    mov %ax, %es\n"
+"    mov %ax, %ss\n"
+"    xor %ax, %ax\n"
+"    mov %ax, %fs\n"
+"    mov %ax, %gs\n"
+"    mov $stack_top, %rsp\n"
+"    xor %ebp, %ebp\n"
+"    mov mb_info(%rip), %edi\n"
+"    mov mb_magic(%rip), %esi\n"
+"    call kmain\n"
+"4:  cli\n"
+"    hlt\n"
+"    jmp 4b\n"
+"\n"
+".section .rodata\n"
+".align 16\n"
+"gdt:\n"
+"    .quad 0\n"
+"    .quad 0x00AF9A000000FFFF            /* 0x08: 64-bit code */\n"
+"    .quad 0x00CF92000000FFFF            /* 0x10: data */\n"
+"gdt_ptr:\n"
+"    .word 23\n"
+"    .long gdt\n"
+"\n"
+"/* ---- interrupt stubs ---- */\n"
+".section .text\n"
+".code64\n"
+".macro ISR_NOERR n\n"
+"isr_\\n:\n"
+"    pushq $0\n"
+"    pushq $\\n\n"
+"    jmp isr_common\n"
+".endm\n"
+".macro ISR_ERR n\n"
+"isr_\\n:\n"
+"    pushq $\\n\n"
+"    jmp isr_common\n"
+".endm\n"
+".altmacro\n"
+".macro ISR_AUTO n\n"
+"  .if (\\n == 8) || (\\n >= 10 && \\n <= 14) || (\\n == 17) || (\\n == 21) || (\\n == 29) || (\\n == 30)\n"
+"    ISR_ERR \\n\n"
+"  .else\n"
+"    ISR_NOERR \\n\n"
+"  .endif\n"
+".endm\n"
+".set i, 0\n"
+".rept 256\n"
+"    ISR_AUTO %i\n"
+"    .set i, i + 1\n"
+".endr\n"
+"\n"
+"isr_common:\n"
+"    push %rax\n"
+"    push %rcx\n"
+"    push %rdx\n"
+"    push %rbx\n"
+"    push %rbp\n"
+"    push %rsi\n"
+"    push %rdi\n"
+"    push %r8\n"
+"    push %r9\n"
+"    push %r10\n"
+"    push %r11\n"
+"    push %r12\n"
+"    push %r13\n"
+"    push %r14\n"
+"    push %r15\n"
+"    mov %rsp, %rbx\n"
+"    sub $512, %rsp\n"
+"    and $-16, %rsp\n"
+"    fxsave (%rsp)\n"
+"    mov %rbx, %rdi                      /* frame pointer */\n"
+"    cld\n"
+"    call isr_dispatch\n"
+"    fxrstor (%rsp)\n"
+"    mov %rbx, %rsp\n"
+"    pop %r15\n"
+"    pop %r14\n"
+"    pop %r13\n"
+"    pop %r12\n"
+"    pop %r11\n"
+"    pop %r10\n"
+"    pop %r9\n"
+"    pop %r8\n"
+"    pop %rdi\n"
+"    pop %rsi\n"
+"    pop %rbp\n"
+"    pop %rbx\n"
+"    pop %rdx\n"
+"    pop %rcx\n"
+"    pop %rax\n"
+"    add $16, %rsp\n"
+"    iretq\n"
+"\n"
+".section .rodata\n"
+".align 8\n"
+".global isr_table\n"
+"isr_table:\n"
+".macro ISR_ENTRY n\n"
+"    .quad isr_\\n\n"
+".endm\n"
+".set i, 0\n"
+".rept 256\n"
+"    ISR_ENTRY %i\n"
+"    .set i, i + 1\n"
+".endr\n"},
+{"linker.ld",
+"ENTRY(_start)\n"
+"SECTIONS\n"
+"{\n"
+"  . = 1M;\n"
+"  .multiboot : { KEEP(*(.multiboot)) }\n"
+"  .text : ALIGN(4096) { *(.text .text.*) }\n"
+"  .rodata : ALIGN(4096) { *(.rodata .rodata.*) }\n"
+"  .data : ALIGN(4096) { *(.data .data.*) }\n"
+"  .bss : ALIGN(4096) { *(.bootdata) *(COMMON) *(.bss .bss.*) }\n"
+"  . = ALIGN(4096);\n"
+"  _end = .;\n"
+"  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }\n"
+"}\n"},
+{"font.h",
+"/* 8x16 glyphs U+0020..U+00FF (GNU Unifont subset, GPL-2.0+ with font exception), one byte per row, MSB = left pixel */\n"
+"static const unsigned char NW_FONT[224][16] = {\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x00,0x08,0x08,0x00,0x00},\n"
+"{0x00,0x00,0x22,0x22,0x22,0x22,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x12,0x12,0x12,0x7e,0x24,0x24,0x7e,0x48,0x48,0x48,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x08,0x3e,0x49,0x48,0x38,0x0e,0x09,0x49,0x3e,0x08,0x00,0x00},{0x00,0x00,0x00,0x00,0x31,0x4a,0x4a,0x34,0x08,0x08,0x16,0x29,0x29,0x46,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x1c,0x22,0x22,0x14,0x18,0x29,0x45,0x42,0x46,0x39,0x00,0x00},{0x00,0x00,0x08,0x08,0x08,0x08,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x04,0x08,0x08,0x10,0x10,0x10,0x10,0x10,0x10,0x08,0x08,0x04,0x00},{0x00,0x00,0x00,0x20,0x10,0x10,0x08,0x08,0x08,0x08,0x08,0x08,0x10,0x10,0x20,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x08,0x49,0x2a,0x1c,0x2a,0x49,0x08,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x08,0x08,0x08,0x7f,0x08,0x08,0x08,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x08,0x08,0x10},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00,0x00},{0x00,0x00,0x00,0x00,0x02,0x02,0x04,0x08,0x08,0x10,0x10,0x20,0x40,0x40,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x18,0x24,0x42,0x46,0x4a,0x52,0x62,0x42,0x24,0x18,0x00,0x00},{0x00,0x00,0x00,0x00,0x08,0x18,0x28,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x02,0x0c,0x10,0x20,0x40,0x40,0x7e,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x02,0x1c,0x02,0x02,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x04,0x0c,0x14,0x24,0x44,0x44,0x7e,0x04,0x04,0x04,0x00,0x00},{0x00,0x00,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x02,0x02,0x02,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x1c,0x20,0x40,0x40,0x7c,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x00,0x00,0x7e,0x02,0x02,0x04,0x04,0x04,0x08,0x08,0x08,0x08,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x42,0x3c,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x42,0x3e,0x02,0x02,0x02,0x04,0x38,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00,0x18,0x08,0x08,0x10,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x02,0x04,0x08,0x10,0x20,0x10,0x08,0x04,0x02,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x7e,0x00,0x00,0x00,0x7e,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x40,0x20,0x10,0x08,0x04,0x08,0x10,0x20,0x40,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x02,0x04,0x08,0x08,0x00,0x08,0x08,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x1c,0x22,0x4a,0x56,0x52,0x52,0x52,0x4e,0x20,0x1e,0x00,0x00},{0x00,0x00,0x00,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x7c,0x42,0x42,0x42,0x7c,0x42,0x42,0x42,0x42,0x7c,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x40,0x40,0x40,0x40,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x78,0x44,0x42,0x42,0x42,0x42,0x42,0x42,0x44,0x78,0x00,0x00},{0x00,0x00,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x40,0x40,0x40,0x40,0x7e,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x40,0x40,0x40,0x40,0x40,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x40,0x40,0x4e,0x42,0x42,0x46,0x3a,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x3e,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x1f,0x04,0x04,0x04,0x04,0x04,0x04,0x44,0x44,0x38,0x00,0x00},{0x00,0x00,0x00,0x00,0x42,0x44,0x48,0x50,0x60,0x60,0x50,0x48,0x44,0x42,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x40,0x40,0x40,0x40,0x40,0x40,0x40,0x40,0x40,0x7e,0x00,0x00},{0x00,0x00,0x00,0x00,0x42,0x42,0x66,0x66,0x5a,0x5a,0x42,0x42,0x42,0x42,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x42,0x62,0x62,0x52,0x52,0x4a,0x4a,0x46,0x46,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x7c,0x42,0x42,0x42,0x7c,0x40,0x40,0x40,0x40,0x40,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x5a,0x66,0x3c,0x03,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x7c,0x42,0x42,0x42,0x7c,0x48,0x44,0x44,0x42,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x40,0x30,0x0c,0x02,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x7f,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x00,0x00},{0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x41,0x41,0x41,0x22,0x22,0x22,0x14,0x14,0x08,0x08,0x00,0x00},{0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x42,0x5a,0x5a,0x66,0x66,0x42,0x42,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x42,0x42,0x24,0x24,0x18,0x18,0x24,0x24,0x42,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x41,0x41,0x22,0x22,0x14,0x08,0x08,0x08,0x08,0x08,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x7e,0x02,0x02,0x04,0x08,0x10,0x20,0x40,0x40,0x7e,0x00,0x00},{0x00,0x00,0x00,0x0e,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x0e,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x40,0x40,0x20,0x10,0x10,0x08,0x08,0x04,0x02,0x02,0x00,0x00},{0x00,0x00,0x00,0x70,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x70,0x00},\n"
+"{0x00,0x00,0x18,0x24,0x42,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x7f,0x00},\n"
+"{0x00,0x20,0x10,0x08,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x40,0x40,0x40,0x5c,0x62,0x42,0x42,0x42,0x42,0x62,0x5c,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x42,0x40,0x40,0x40,0x40,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x02,0x02,0x02,0x3a,0x46,0x42,0x42,0x42,0x42,0x46,0x3a,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x7e,0x40,0x40,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x0c,0x10,0x10,0x10,0x7c,0x10,0x10,0x10,0x10,0x10,0x10,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x02,0x3a,0x44,0x44,0x44,0x38,0x20,0x3c,0x42,0x42,0x3c},\n"
+"{0x00,0x00,0x00,0x40,0x40,0x40,0x5c,0x62,0x42,0x42,0x42,0x42,0x42,0x42,0x00,0x00},{0x00,0x00,0x00,0x08,0x08,0x00,0x18,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x04,0x04,0x00,0x0c,0x04,0x04,0x04,0x04,0x04,0x04,0x04,0x48,0x30},{0x00,0x00,0x00,0x40,0x40,0x40,0x44,0x48,0x50,0x60,0x50,0x48,0x44,0x42,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x18,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x76,0x49,0x49,0x49,0x49,0x49,0x49,0x49,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x5c,0x62,0x42,0x42,0x42,0x42,0x42,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x5c,0x62,0x42,0x42,0x42,0x42,0x62,0x5c,0x40,0x40},{0x00,0x00,0x00,0x00,0x00,0x00,0x3a,0x46,0x42,0x42,0x42,0x42,0x46,0x3a,0x02,0x02},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x5c,0x62,0x42,0x40,0x40,0x40,0x40,0x40,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x42,0x40,0x30,0x0c,0x02,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x10,0x10,0x10,0x7c,0x10,0x10,0x10,0x10,0x10,0x0c,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x46,0x3a,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x24,0x24,0x24,0x18,0x18,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x41,0x49,0x49,0x49,0x49,0x49,0x49,0x36,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x42,0x42,0x24,0x18,0x18,0x24,0x42,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x26,0x1a,0x02,0x02,0x3c},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x7e,0x02,0x04,0x08,0x10,0x20,0x40,0x7e,0x00,0x00},{0x00,0x00,0x00,0x0c,0x10,0x10,0x08,0x08,0x10,0x20,0x10,0x08,0x08,0x10,0x10,0x0c},\n"
+"{0x00,0x00,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08},{0x00,0x00,0x00,0x30,0x08,0x08,0x10,0x10,0x08,0x04,0x08,0x10,0x10,0x08,0x08,0x30},\n"
+"{0x00,0x00,0x00,0x31,0x49,0x46,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x08,0x08,0x00,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x08,0x08,0x3e,0x49,0x48,0x48,0x49,0x3e,0x08,0x08,0x00,0x00},{0x00,0x00,0x00,0x00,0x0e,0x10,0x10,0x10,0x7c,0x10,0x10,0x10,0x3e,0x61,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x42,0x3c,0x24,0x42,0x42,0x24,0x3c,0x42,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x41,0x22,0x14,0x08,0x7f,0x08,0x7f,0x08,0x08,0x08,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x08,0x08,0x08,0x08,0x00,0x00,0x08,0x08,0x08,0x08,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x40,0x3c,0x42,0x42,0x3c,0x02,0x42,0x3c,0x00,0x00},\n"
+"{0x24,0x24,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x99,0xa5,0xa1,0xa1,0xa5,0x99,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x1c,0x02,0x1e,0x22,0x1e,0x00,0x3e,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x12,0x12,0x24,0x24,0x48,0x24,0x24,0x12,0x12,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x7e,0x02,0x02,0x02,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x3c,0x42,0xb9,0xa5,0xa5,0xb9,0xa9,0xa5,0x42,0x3c,0x00,0x00},{0x00,0x00,0x7e,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x18,0x24,0x24,0x18,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x08,0x08,0x08,0x7f,0x08,0x08,0x08,0x00,0x7f,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x38,0x44,0x04,0x18,0x20,0x40,0x7c,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x38,0x44,0x04,0x38,0x04,0x44,0x38,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x04,0x08,0x10,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x66,0x59,0x40,0x80},\n"
+"{0x00,0x00,0x00,0x00,0x3f,0x7a,0x7a,0x7a,0x3a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x08,0x30},{0x00,0x00,0x00,0x10,0x30,0x50,0x10,0x10,0x10,0x7c,0x00,0x00,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x1c,0x22,0x22,0x22,0x1c,0x00,0x3e,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x48,0x48,0x24,0x24,0x12,0x24,0x24,0x48,0x48,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x22,0x62,0x24,0x28,0x28,0x12,0x16,0x2a,0x4e,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x22,0x62,0x24,0x28,0x28,0x14,0x1a,0x22,0x44,0x4e,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x62,0x12,0x24,0x18,0x68,0x12,0x16,0x2a,0x4e,0x42,0x00,0x00},{0x00,0x00,0x00,0x00,0x10,0x10,0x00,0x10,0x10,0x20,0x40,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x30,0x0c,0x00,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},{0x0c,0x30,0x00,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},\n"
+"{0x18,0x24,0x00,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},{0x32,0x4c,0x00,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},\n"
+"{0x24,0x24,0x00,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},{0x18,0x24,0x18,0x00,0x18,0x24,0x24,0x42,0x42,0x7e,0x42,0x42,0x42,0x42,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x1f,0x28,0x48,0x48,0x7f,0x48,0x48,0x48,0x48,0x4f,0x00,0x00},{0x00,0x00,0x00,0x00,0x3c,0x42,0x42,0x40,0x40,0x40,0x40,0x42,0x42,0x3c,0x08,0x30},\n"
+"{0x30,0x0c,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x40,0x40,0x40,0x40,0x7e,0x00,0x00},{0x0c,0x30,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x40,0x40,0x40,0x40,0x7e,0x00,0x00},\n"
+"{0x18,0x24,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x40,0x40,0x40,0x40,0x7e,0x00,0x00},{0x24,0x24,0x00,0x00,0x7e,0x40,0x40,0x40,0x7c,0x40,0x40,0x40,0x40,0x7e,0x00,0x00},\n"
+"{0x18,0x06,0x00,0x00,0x3e,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},{0x0c,0x30,0x00,0x00,0x3e,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},\n"
+"{0x18,0x24,0x00,0x00,0x3e,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},{0x24,0x24,0x00,0x00,0x3e,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x78,0x44,0x42,0x42,0xf2,0x42,0x42,0x42,0x44,0x78,0x00,0x00},{0x32,0x4c,0x00,0x00,0x42,0x62,0x62,0x52,0x52,0x4a,0x4a,0x46,0x46,0x42,0x00,0x00},\n"
+"{0x30,0x0c,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x0c,0x30,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x18,0x24,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x32,0x4c,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x24,0x24,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x42,0x24,0x18,0x24,0x42,0x00,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x02,0x3a,0x44,0x46,0x4a,0x4a,0x52,0x52,0x62,0x22,0x5c,0x40,0x00},{0x30,0x0c,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x0c,0x30,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x18,0x24,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x24,0x24,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x0c,0x30,0x00,0x00,0x41,0x41,0x22,0x22,0x14,0x08,0x08,0x08,0x08,0x08,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x40,0x40,0x78,0x44,0x42,0x42,0x44,0x78,0x40,0x40,0x40,0x00,0x00},{0x00,0x00,0x00,0x00,0x38,0x44,0x44,0x48,0x58,0x44,0x42,0x42,0x52,0x4c,0x00,0x00},\n"
+"{0x00,0x00,0x30,0x0c,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},{0x00,0x00,0x0c,0x30,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},\n"
+"{0x00,0x00,0x18,0x24,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},{0x00,0x00,0x32,0x4c,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},\n"
+"{0x00,0x00,0x24,0x24,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},{0x00,0x18,0x24,0x18,0x00,0x00,0x3c,0x42,0x02,0x3e,0x42,0x42,0x46,0x3a,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x00,0x3e,0x49,0x09,0x3f,0x48,0x48,0x49,0x3e,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x3c,0x42,0x40,0x40,0x40,0x40,0x42,0x3c,0x08,0x30},\n"
+"{0x00,0x00,0x30,0x0c,0x00,0x00,0x3c,0x42,0x42,0x7e,0x40,0x40,0x42,0x3c,0x00,0x00},{0x00,0x00,0x0c,0x30,0x00,0x00,0x3c,0x42,0x42,0x7e,0x40,0x40,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x18,0x24,0x00,0x00,0x3c,0x42,0x42,0x7e,0x40,0x40,0x42,0x3c,0x00,0x00},{0x00,0x00,0x24,0x24,0x00,0x00,0x3c,0x42,0x42,0x7e,0x40,0x40,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x30,0x0c,0x00,0x00,0x18,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},{0x00,0x00,0x0c,0x30,0x00,0x00,0x18,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},\n"
+"{0x00,0x00,0x18,0x24,0x00,0x00,0x18,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},{0x00,0x00,0x24,0x24,0x00,0x00,0x18,0x08,0x08,0x08,0x08,0x08,0x08,0x3e,0x00,0x00},\n"
+"{0x00,0x00,0x32,0x0c,0x14,0x22,0x02,0x3e,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x32,0x4c,0x00,0x00,0x5c,0x62,0x42,0x42,0x42,0x42,0x42,0x42,0x00,0x00},\n"
+"{0x00,0x00,0x30,0x0c,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x0c,0x30,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x18,0x24,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x32,0x4c,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},\n"
+"{0x00,0x00,0x24,0x24,0x00,0x00,0x3c,0x42,0x42,0x42,0x42,0x42,0x42,0x3c,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x00,0x00,0x7e,0x00,0x00,0x18,0x00,0x00,0x00},\n"
+"{0x00,0x00,0x00,0x00,0x00,0x02,0x3c,0x46,0x4a,0x4a,0x52,0x52,0x62,0x3c,0x40,0x00},{0x00,0x00,0x30,0x0c,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x46,0x3a,0x00,0x00},\n"
+"{0x00,0x00,0x0c,0x30,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x46,0x3a,0x00,0x00},{0x00,0x00,0x18,0x24,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x46,0x3a,0x00,0x00},\n"
+"{0x00,0x00,0x24,0x24,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x42,0x46,0x3a,0x00,0x00},{0x00,0x00,0x0c,0x30,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x26,0x1a,0x02,0x02,0x3c},\n"
+"{0x00,0x00,0x00,0x40,0x40,0x40,0x5c,0x62,0x42,0x42,0x42,0x42,0x62,0x5c,0x40,0x40},{0x00,0x00,0x24,0x24,0x00,0x00,0x42,0x42,0x42,0x42,0x42,0x26,0x1a,0x02,0x02,0x3c},\n"
+"};\n"},
+{"build.sh",
+"#!/bin/sh\n"
+"# Builds the bare-metal kernel generated by `logl --bare`.   Needs gcc (x86-64), binutils; optional: grub-mkrescue + xorriso for an ISO.\n"
+"#   ./build.sh            -> kernel.elf (64-bit ELF, for GRUB), kernel32.elf (for  qemu -kernel), and os.iso if grub-mkrescue exists\n"
+"#   PROG=name ./build.sh  -> uses name.c (default: the only *_os .c file / prog.c)\n"
+"set -e\n"
+"cd \"$(dirname \"$0\")\"\n"
+"CC=${CC:-gcc}\n"
+"PROG=${PROG:-$(ls *.c | grep -v '^rt_\\|^ext_' | head -1 | sed 's/\\.c$//')}\n"
+"CF=\"-std=gnu11 -O2 -Wall -Wno-misleading-indentation -Wno-unused-function -Wno-unused-variable -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -mno-red-zone -mcmodel=small -msse2 -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns -nostdlib\"\n"
+"$CC $CF -c boot.S -o boot.o\n"
+"$CC $CF -c rt_kernel.c -o rt_kernel.o\n"
+"$CC $CF -c \"$PROG.c\" -o prog.o\n"
+"EXT=\"\"\n"
+"for f in ext_*.c ext_*.S ext_*.s; do                  # C / assembly files added with  logl --bare ... --with file\n"
+"  [ -f \"$f\" ] || continue\n"
+"  $CC $CF -c \"$f\" -o \"$f.o\"; EXT=\"$EXT $f.o\"\n"
+"done\n"
+"$CC -nostdlib -static -no-pie -T linker.ld -Wl,-z,max-page-size=4096 -Wl,-z,noexecstack -o kernel.elf boot.o rt_kernel.o prog.o $EXT\n"
+"objcopy -O elf32-i386 kernel.elf kernel32.elf\n"
+"echo \"built: kernel.elf kernel32.elf\"\n"
+"echo \"run:   qemu-system-x86_64 -kernel kernel32.elf -serial stdio -m 128\"\n"
+"if command -v grub-mkrescue >/dev/null 2>&1; then\n"
+"  rm -rf iso && mkdir -p iso/boot/grub && cp kernel.elf iso/boot/kernel.elf\n"
+"  printf 'set timeout=0\\nset gfxpayload=1024x768x32\\nmenuentry \"%s\" {\\n  multiboot /boot/kernel.elf\\n  boot\\n}\\n' \"$PROG\" > iso/boot/grub/grub.cfg\n"
+"  grub-mkrescue -o os.iso iso >/dev/null 2>&1 && echo \"built: os.iso  (boots on BIOS and, in a VM, UEFI with the right grub modules)\" || echo \"grub-mkrescue failed (os.iso not built)\"\n"
+"fi\n"},
+{NULL, NULL}};
+/*BARE-RT-END*/
+/*BARE-CMD-BEGIN*/
+static int bare_cmd(int argc, char **argv){
+  const char *file = NULL, *dir = NULL; int hosted = 0, build = 0; const char *with[16]; int nwith = 0;
+  for(int i = 2; i < argc; i++){
+    if(!strcmp(argv[i], "-o") && i + 1 < argc) dir = argv[++i];
+    else if(!strcmp(argv[i], "--hosted")) hosted = 1;
+    else if(!strcmp(argv[i], "--build")) build = 1;
+    else if(!strcmp(argv[i], "--with") && i + 1 < argc){ if(nwith < 16) with[nwith++] = argv[++i]; else i++; }
+    else if(argv[i][0] == '-'){ fprintf(stderr, "logl --bare: unknown option %s\n", argv[i]); return 2; }
+    else file = argv[i];
+  }
+  if(!file){
+    fputs("usage: logl --bare program.log- [-o folder] [--build] [--hosted]\n"
+          "  Compiles a Log- program to a freestanding x86-64 kernel (C source + boot code + build script).\n"
+          "  -o folder   output folder (default: <program>_os)\n"
+          "  --build     also run the C compiler: kernel.elf / kernel32.elf / os.iso (needs gcc, binutils; grub-mkrescue for the ISO)\n"
+          "  --hosted    test mode: runtime for Linux instead of bare metal (builds host_run)\n", stderr);
+    return 2;
+  }
+  char *text = readfile(file, NULL); if(!text){ fprintf(stderr, "logl --bare: cannot read %s\n", file); return 2; }
+  char base[200]; { const char *b = strrchr(file, '/'); const char *b2 = strrchr(file, '\\'); if(b2 > b) b = b2; b = b ? b + 1 : file; snprintf(base, sizeof base, "%s", b); char *d = strrchr(base, '.'); if(d) *d = 0;
+    for(char *c = base; *c; c++) if(!isalnum((unsigned char)*c)) *c = '_'; if(!base[0]) strcpy(base, "prog"); if(isdigit((unsigned char)base[0])) base[0] = '_'; if(!strncmp(base, "rt_", 3)) base[0] = 'p'; }
+  char dd[600]; if(dir) snprintf(dd, sizeof dd, "%s", dir); else snprintf(dd, sizeof dd, "%s_os", base);
+  Buf out = {0}; if(bare_emit(file, text, &out, hosted)) return 1;
+  mkdir(dd, 0755);
+  char p[800]; snprintf(p, sizeof p, "%s/%s.c", dd, base); if(writefile(p, out.s, out.n, "wb")){ fprintf(stderr, "logl --bare: cannot write %s\n", p); return 2; }
+  for(int i = 0; BARE_FILES[i].name; i++){
+    if(!hosted && !strcmp(BARE_FILES[i].name, "rt_host.c")) continue;
+    if(hosted && (!strcmp(BARE_FILES[i].name, "rt_kernel.c") || !strcmp(BARE_FILES[i].name, "boot.S") || !strcmp(BARE_FILES[i].name, "linker.ld") || !strcmp(BARE_FILES[i].name, "font.h") || !strcmp(BARE_FILES[i].name, "build.sh"))) continue;
+    snprintf(p, sizeof p, "%s/%s", dd, BARE_FILES[i].name); writefile(p, BARE_FILES[i].data, strlen(BARE_FILES[i].data), "wb");
+#ifndef _WIN32
+    if(strstr(BARE_FILES[i].name, ".sh")) chmod(p, 0755);
+#endif
+  }
+  for(int i = 0; i < nwith; i++){
+    size_t wn = 0; char *wd = readfile(with[i], &wn); if(!wd){ fprintf(stderr, "logl --bare: cannot read %s\n", with[i]); return 2; }
+    const char *wb = strrchr(with[i], '/'); const char *wb2 = strrchr(with[i], '\\'); if(wb2 > wb) wb = wb2; wb = wb ? wb + 1 : with[i];
+    snprintf(p, sizeof p, "%s/ext_%s", dd, wb); writefile(p, wd, wn ? wn : strlen(wd), "wb");
+  }
+  printf("Log- -> C: %s/%s.c (%s)\n", dd, base, hosted ? "hosted test runtime" : "bare-metal x86-64");
+  if(build){
+    char cmd[2000];
+    if(hosted) snprintf(cmd, sizeof cmd, "cc -std=gnu11 -O1 -w -I'%s' -o '%s/host_run' '%s/%s.c' '%s/rt_host.c' $(ls '%s'/ext_*.c 2>/dev/null)", dd, dd, dd, base, dd, dd);
+    else snprintf(cmd, sizeof cmd, "PROG='%s' sh '%s/build.sh'", base, dd);
+    int rc = system(cmd); if(rc){ fprintf(stderr, "logl --bare: the build failed (%d)\n", rc); return 1; }
+  } else if(!hosted) printf("Next: sh %s/build.sh   then   qemu-system-x86_64 -kernel %s/kernel32.elf -serial stdio -m 128\n", dd, dd);
+  return 0;
+}
+/*BARE-CMD-END*/
+static int logl_main(int argc, char **argv){
+  const char *file = NULL, *root = NULL, *lang = "log+"; int init_ = 0; int check = 0, strict = 0, repl_ = 0, ansi = -1;
   S.argv0 = argv[0]; if(getenv("LOGL_NO_BROWSER")) S.nobrowser = 1; if(getenv("LOGL_NO_BYTECODE")) g_bc = 0;
   if(argc > 1 && !strcmp(argv[1], "pkg")) return pkg_cmd(argc, argv);
+  if(argc > 1 && !strcmp(argv[1], "--bare")) return bare_cmd(argc, argv);
 #ifdef _WIN32
   SetConsoleOutputCP(CP_UTF8);
   { HANDLE ho = GetStdHandle(STD_OUTPUT_HANDLE); DWORD md;
@@ -6200,12 +8044,16 @@ int main(int argc, char **argv){
     else if(!strcmp(a, "--allow-raw")) S.allowraw = 1;
     else if(!strcmp(a, "--allow-disk")) S.allow_disk = 1;
     else if(!strcmp(a, "--allow-pins")) S.allow_pins = 1;
+    else if(!strcmp(a, "--allow-os")) S.allow_os = 1;
+    else if(!strcmp(a, "--allow-ffi")) S.allow_ffi = 1;
     else if(!strcmp(a, "--allow-net")) S.allow_net = 1;   /* reserved: used by Net:/Http: (part 1C) */
     else if(!strcmp(a, "--fake-gpio")){ S.hw = 1; S.fakegpio = 1; }   /* real-hardware code path on a GPIO simulated in RAM: for tests */
-    else if(!strcmp(a, "--allow-all")) S.allow_disk = S.allow_pins = S.allow_net = S.allowraw = 1;
+    else if(!strcmp(a, "--allow-all")) S.allow_disk = S.allow_pins = S.allow_net = S.allowraw = S.allow_os = S.allow_ffi = 1;
     else if(!strcmp(a, "--ram") && i + 1 < argc){ long kb = atol(argv[++i]); if(kb < 1) kb = 1; if(kb > 1048576) kb = 1048576; S.memsz = (size_t)kb * 1024; }
     else if(!strcmp(a, "--window")) S.forcewin = 1;
     else if(!strncmp(a, "--window=", 9)){ S.forcewin = 1; const char *v = a + 9; S.winmode = !strcmp(v, "native") ? 1 : !strcmp(v, "browser") ? 2 : 0; if(strcmp(v, "native") && strcmp(v, "browser") && strcmp(v, "auto")){ fprintf(stderr, "--window= expects native, browser or auto\n"); return 2; } }
+    else if(!strcmp(a, "--init")) init_ = 1;
+    else if(!strcmp(a, "--kiosk")) S.kiosk = 1;
     else if(!strcmp(a, "--no-window")) S.nowin = 1;
     else if(!strcmp(a, "--no-browser")) S.nobrowser = 1;
     else if(!strcmp(a, "--no-bytecode")) g_bc = 0;   /* v2.2: use the old tree-walking interpreter (reference engine, for comparing) */
@@ -6215,6 +8063,10 @@ int main(int argc, char **argv){
     else if(a[0] == '-'){ fprintf(stderr, "unknown option: %s\n", a); return 2; }
     else file = a;
   }
+#ifndef _WIN32
+  if(getpid() == 1 || getenv("LOGL_INIT")) init_ = 1;
+  if(init_){ os_init_setup(); if(!file) file = os_default_init(); if(!file) fputs("init: no boot program (looked for /init.logall, /init.log+, /init.log-; or logl.init=PATH on the kernel command line)\n", stderr); }
+#endif
 #ifdef _WIN32
   if(file) fixslash((char *)file);
   if(root) fixslash((char *)root);
@@ -6230,6 +8082,9 @@ int main(int argc, char **argv){
 #endif
 #ifdef SIGPIPE
   signal(SIGPIPE, SIG_IGN);
+#endif
+#ifndef _WIN32
+  if(os_initmode) os_init_signals();
 #endif
   char cwd[4096]; if(!getcwd(cwd, sizeof cwd)) strcpy(cwd, ".");
 #ifdef _WIN32
@@ -6274,4 +8129,12 @@ int main(int argc, char **argv){
     printf("ERROR %s\n", e); return 2;
   }
   puts("FINISHED"); return 0;
+}
+
+int main(int argc, char **argv){
+  int rc = logl_main(argc, argv);
+#ifndef _WIN32
+  if(os_initmode) os_init_after(rc);
+#endif
+  return rc;
 }

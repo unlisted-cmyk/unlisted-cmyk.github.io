@@ -1,0 +1,19 @@
+<log->
+Var:str:s("Text;  Hello Log  ")
+Var:str:t("Text;")
+Var:i32:n("Value;0")
+Var:str:acc("Text;")
+Set:t("Value;s.trim()")
+Print("[{t}] len={t.length}")
+Print("{t.slice(0,5)}|{t.slice(-3)}|{t.slice(2,-1)}")
+Print("{t.toUpperCase()} {t.toLowerCase()}")
+Print("{t.indexOf('Log')} {t.indexOf('zzz')} {t.includes('ello')} {t.includes('xyz')}")
+Print("{t.charCodeAt(0)} {t.charCodeAt(1)}")
+Repeat(4)
+{
+ Set:acc("Text;{acc}{n}")
+ Set:n("Value;n+1")
+}
+Print("acc={acc}")
+Set:acc("Value;acc.slice(0,-1)")
+Print("acc={acc} {acc=='012'}")

@@ -75,6 +75,21 @@ run_case t25_bc_expr        t25_bc_expr.log+
 run_case t26_bc_errors      t26_bc_errors.log+
 run_case t27_bc_calls       t27_bc_calls.log+
 RT=1 run_case t28_bc_task_yield t28_bc_task_yield.log+
+# v2.3 Os: / Lib: / Import with LOGL_PATH (Linux and macOS: they need sh, cat, echo; Lib also needs a build that can dlopen)
+if [ "$HOST" = unix ]; then
+  run_case t30_os_run         t30_os_run.log+ --allow-os
+  run_case t31_os_spawn       t31_os_spawn.log+ --allow-os
+  run_case e12_os_noperm      e12_os_noperm.log+
+  run_case e13_lib_noperm     e13_lib_noperm.log+
+  LOGL_PATH=tests/libs run_case t33_import_path t33_import_path.log+
+  if [ "$(uname -s)" = Linux ]; then
+    printf '<log+>\nLib:Open("Path;libm.so.6";"Id;m")\n' > tests/.probe.log+
+    if "$BIN" tests/.probe.log+ --no-window --plain --allow-ffi >/dev/null 2>&1; then run_case t32_lib_ffi t32_lib_ffi.log+ --allow-ffi
+    else echo "SKIP  t32_lib_ffi (this build cannot dlopen: static musl?)"; fi
+    rm -f tests/.probe.log+
+  fi
+fi
+
 run_native t29_native_ui   t29_native_ui.log+ t29_native_ui.script
 run_native t29_native_ui_tree t29_native_ui.log+ t29_native_ui.script --no-bytecode
 # Pin virtual (no --hw) works everywhere; --hw tests only make sense where real GPIO code exists (Linux/macOS builds).
@@ -86,6 +101,38 @@ if [ "$HOST" = unix ]; then
   run_case e08_fakegpio_noperm t17_fakegpio_hw.log+ --fake-gpio
   run_case e05_admin_denied  e05_admin_run.log-  --hw
   run_case e05_admin_allowed e05_admin_run.log-  --hw --allow-raw
+fi
+
+# v2.4 --bare: Log- -> C.  The hosted runtime must print exactly what the interpreter prints; the freestanding build must compile and link.
+run_bare() {
+  local name="$1" file="$2" want got
+  rm -rf "tests/.bare_$name"
+  want="$("$BIN" "tests/$file" --no-window --plain --no-wait --hw 2>&1 </dev/null | tr -d '\r' | sed '1{/^Compiled with/d}' | sed '/^\(FINISHED\|STOPPED\)/,$d')"
+  if ! "$BIN" --bare "tests/$file" --hosted --build -o "tests/.bare_$name" >/dev/null 2>"tests/.bare_$name.err"; then got="bare compile failed: $(head -3 "tests/.bare_$name.err")"
+  else got="$("tests/.bare_$name/host_run" 2>&1 </dev/null)"; fi
+  rm -rf "tests/.bare_$name" "tests/.bare_$name.err"
+  if [ "$UPDATE" = "--update" ]; then echo "skip   $name (compared live, no .out)"; return; fi
+  if [ "$got" = "$want" ]; then echo "PASS  $name"; pass=$((pass+1))
+  else echo "FAIL  $name"; fail=$((fail+1)); diff <(printf '%s\n' "$got") <(printf '%s\n' "$want") | head -8; fi
+}
+run_bare_build() {   # freestanding x86-64 build of a Log- program: must compile and link, and the multiboot header must be valid
+  local name="$1" file="$2"
+  rm -rf "tests/.kern_$name"
+  if "$BIN" --bare "tests/$file" --build -o "tests/.kern_$name" >/dev/null 2>"tests/.kern_$name.err" && [ -s "tests/.kern_$name/kernel32.elf" ] && \
+     python3 -c "import struct,sys;d=open(sys.argv[1],'rb').read(8192+4096);i=d.find(struct.pack('<I',0x1BADB002));m,f,c=struct.unpack('<III',d[i:i+12]);sys.exit(0 if i>=0 and i<8192+4096 and (m+f+c)&0xffffffff==0 else 1)" "tests/.kern_$name/kernel32.elf"; then
+    echo "PASS  $name"; pass=$((pass+1))
+  else echo "FAIL  $name"; fail=$((fail+1)); head -5 "tests/.kern_$name.err"; fi
+  rm -rf "tests/.kern_$name" "tests/.kern_$name.err"
+}
+if [ "$HOST" = unix ] && command -v cc >/dev/null 2>&1; then
+  run_bare b01_core      b01_core.log-
+  run_bare b02_text_flow b02_text_flow.log-
+  run_bare b04_strings   b04_strings.log-
+  case "$(uname -m)" in x86_64|amd64) command -v objcopy >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && run_bare_build b03_kernel_build b03_hello_os.log-;; esac
+  rm -rf tests/.bare_b05; got="$("$BIN" --bare tests/b05_ext.log- --with tests/b05_ext.c --hosted --build -o tests/.bare_b05 >/dev/null 2>&1 && tests/.bare_b05/host_run 2>&1)"; rm -rf tests/.bare_b05
+  if [ "$got" = "$(printf 'triple=42\naddmul=20')" ]; then echo "PASS  b05_ext_c"; pass=$((pass+1)); else echo "FAIL  b05_ext_c"; fail=$((fail+1)); echo "$got" | head -3; fi
+  got="$("$BIN" --bare tests/e14_bare_unsupported.log- -o tests/.bare_e14 2>&1 </dev/null; echo "rc=$?")"; rm -rf tests/.bare_e14
+  case "$got" in *"task is not supported by the bare-metal compiler"*"rc=2") echo "PASS  e14_bare_unsupported"; pass=$((pass+1));; *) echo "FAIL  e14_bare_unsupported"; fail=$((fail+1)); echo "$got" | head -3;; esac
 fi
 
 [ "$UPDATE" = "--update" ] && exit 0

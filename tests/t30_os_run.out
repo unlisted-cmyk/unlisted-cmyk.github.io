@@ -1,0 +1,19 @@
+Compiled with no errors (0 warning(s)).
+code=0 out=[hola mundo
+] ok=true
+cat -> datos de entrada
+code=3 ok=false out=out
+ err=err
+
+merged: err
+out
+
+env: bar
+
+dir: /
+
+timeout=true ok=false
+inherited: visible
+
+ERROR l.20: Os:Run: comando_que_no_existe_xyz: No such file or directory
+rc=2

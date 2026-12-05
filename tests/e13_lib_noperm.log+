@@ -1,0 +1,3 @@
+<log+>
+Lib:Open("Path;self";"Id;c")
+Print("not reached")

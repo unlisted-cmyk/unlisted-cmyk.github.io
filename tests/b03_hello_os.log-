@@ -1,0 +1,25 @@
+<log->
+// Smallest useful bare-metal program: serial + screen text, a timer interrupt and a keyboard handler.
+Var:u32:ticks("Value;0")
+Var:u8:c("Value;0")
+Var:str:vend("Text;")
+Def:on_tick()
+{
+ Set:ticks("Value;ticks+1")
+}
+Screen:Resolution("Set;320;200")
+Port:Out("Port;1016","Value;65","Size;8")
+Print("LOGOS-BARE-START")
+Irq:Set("N;32","Call;on_tick")
+Irq:Timer("N;32","Ms;10")
+Irq:Enable()
+Cpu:Id("Leaf;0","Vendor;vend")
+On:Key("Down")
+{
+ Print("key {key}")
+}
+Wait("ms;50")
+Screen:Clear()("Color;0;0;40")
+Screen:Text(8,8)("Text;Hello from Log- ticks={ticks}","Color;255;255;255")
+Print("LOGOS-BARE-OK")
+Stop

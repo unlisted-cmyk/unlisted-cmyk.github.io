@@ -1,0 +1,4 @@
+<log+>
+Var:r("Value;0")
+Os:Run("Cmd;echo hola";"Into;r")
+Print("not reached")

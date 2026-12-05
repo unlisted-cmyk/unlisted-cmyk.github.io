@@ -1,0 +1,75 @@
+# Log- bare metal: escribir un sistema operativo en Log-
+
+`logl --bare` compila un programa **Log-** a un kernel x86-64 que arranca solo, sin Linux debajo
+(BIOS/GRUB → modo largo → tu código). El kernel, los drivers y la shell son código Log-.
+
+```
+./logl --bare os/bare/examples/minios.log- --build -o minios_os
+qemu-system-x86_64 -kernel minios_os/kernel32.elf -serial stdio -m 128
+```
+
+Salida de `--build`: `kernel.elf` (64 bits, para GRUB), `kernel32.elf` (para `qemu -kernel`) y `os.iso`
+(si hay `grub-mkrescue`). Necesita `gcc` x86-64 y binutils (`objcopy`).
+
+## Dónde arranca
+
+| Destino | Cómo |
+|---|---|
+| QEMU | `qemu-system-x86_64 -kernel kernel32.elf -serial stdio -m 128` |
+| QEMU/VirtualBox/VMware con ISO | arrancar `os.iso` (GRUB, multiboot) |
+| PC real (BIOS o CSM) | `sudo dd if=os.iso of=/dev/sdX bs=4M` (¡borra el pendrive!) |
+
+Vídeo: con GRUB usa el framebuffer de 32 bpp que GRUB deja puesto; en QEMU/VirtualBox sin GRUB usa la tarjeta
+Bochs/BGA (el modo lo fija `Screen:Resolution`). Sin ninguno, hay consola en modo texto VGA. Todo lo que se imprime
+con `Print` sale también por el puerto serie COM1.
+
+## Qué soporta (subconjunto de Log-)
+
+* `Var` con tipos `u8 u16 u32 i32 f32 f64 str`, arreglos (`Size`/`Fill`/`List`, tamaño constante), `Set` (con `Index`).
+  Los números se truncan al tipo igual que en el intérprete. `str` = hasta 255 caracteres.
+* `If/ElseIf/Else`, `While`, `Repeat`, `For:i(a,b,paso)`, `Loop`, `Switch/Case/Default`, `Break`, `Continue`.
+* `Def:nombre(a,b)` y `Call:nombre(x,y)("Into;v")` (parámetros numéricos, recursión permitida). `Return`, `Stop`, `Panic`.
+* `Print("texto {expr}")`, `Text;` con `{}` y métodos de texto: `.length .slice() .charCodeAt() .includes() .indexOf() .trim() .toUpperCase() .toLowerCase()`.
+* `Math.floor/ceil/round/trunc/abs/sqrt/pow/min/max/sign/clamp` y bits: `bit lo32 hi32 rol ror bswap popcount clz ctz wrap8/16/32 sext8/16/32`.
+* Hardware:
+  * `Port:In("Port;..","Size;8|16|32","Into;v")`, `Port:Out("Port;..","Value;..","Size;..")`
+  * `Ram:Read/Write("Addr;..","Size;1|2|4|8",...)`, `Ram:Alloc/Free`, `Ram:Copy("From;","To;","Len;")` (direcciones reales, mapa 1:1 de 4 GB)
+  * `Cpu:Id("Leaf;..","Eax;a","Vendor;s","Text;s")`, `Cpu:Tick("Into;v")`, `Cpu:Halt`, y solo en bare: `Cpu:Reset`, `Cpu:Poweroff`
+  * `Irq:Set("N;..","Call;fn")`, `Irq:Timer("N;..","Ms;..")` (periódico, 1 kHz de resolución), `Irq:Raise`, `Irq:Enable/Disable`.
+    Excepciones de CPU (vectores 0–31) sin manejador imprimen el vector, RIP y CR2 y detienen la máquina.
+  * `Screen:Resolution("Set;W;H")`, `Clear`, `Pixel`, `Rect`, `Line`, `Circle`, `Text` (fuente 8x16), `Show`; colores `Color;r;g;b`, `#rrggbb` o nombre.
+  * `Sound("Freq;..","Ms;..")` (altavoz del PC).
+  * Eventos: `On:Key("Down"|"Up")` (variable `key`: `a`, `Enter`, `Backspace`, `ArrowUp`…; diccionario `keys['a']`),
+    `On:Mouse("move"|"down"|"up")` (variables `mx my mb`; ratón PS/2), `On:Timer("Every;ms")`.
+  * `Wait("ms;..")`, `Wait("press")`, `Wait("until;cond")`.
+
+Lo que necesita un sistema operativo debajo (`Os:`, `Lib:`, `Net`, `File`, `Task`, `Pin`…) se rechaza con un mensaje claro.
+
+## Mezclar con otro código
+
+```
+./logl --bare mi_os.log- --with disco.c --with arranque.S --build
+```
+En Log-: `Call:C:nombre(a,b)("Into;r")` llama a `double c_nombre(double a, double b)` escrita en C o ensamblador
+(los archivos se copian como `ext_*` y se compilan/enlazan solos). Así puedes escribir un driver difícil en C y el resto del SO en Log-.
+
+## Diferencias con el intérprete (conocidas)
+
+* Los números no enteros se imprimen con hasta 9 decimales (`0.1+0.2` → `0.3`; el intérprete imprime 17 cifras).
+* `a && b` / `a || b` exigen que ambos lados sean booleanos o ambos números (el intérprete admite mezclas).
+* `Call:` es una sentencia (igual que en el intérprete); no hay llamadas a funciones dentro de expresiones.
+* Sin arreglos de `str`, sin concatenación con `+` (usa `Text;{a}{b}`), sin `Math.sin/cos/log` (no hay libm), `pow` solo con exponente entero o 0.5.
+* Un programa sin `Loop` ni manejadores termina con `[end]` y apaga la máquina (ACPI).
+
+## Estado de las pruebas
+
+* Probado aquí: generación de C, compilación y enlace freestanding con gcc, cabecera multiboot válida, y la salida
+  del runtime "hosted" coincide con la del intérprete en `tests/b01…b05` (`bash tests/run.sh ./logl`).
+* **No probado todavía**: el arranque real en QEMU/VM/PC (este entorno no tiene QEMU). Para probarlo:
+  `sh os/bare/test_boot.sh ./logl` (o el workflow `bare.yml`). Teclado/ratón/vídeo en hardware real pueden necesitar ajustes
+  (solo PS/2, sin USB; solo arranque BIOS/CSM o GRUB-EFI con multiboot).
+
+## Mapa de memoria
+
+Kernel en 1 MiB; pila de 64 KiB; heap desde el fin del kernel hasta el final de la RAM que informa el multiboot;
+0–4 GB mapeados 1:1 (los 3–4 GB sin caché, para MMIO/framebuffer); tablas de páginas de 2 MiB.

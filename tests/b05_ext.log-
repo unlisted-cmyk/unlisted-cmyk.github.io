@@ -1,0 +1,7 @@
+<log->
+// Log- calling C code that is linked with:  logl --bare b05_ext.log- --with b05_ext.c
+Var:f64:r("Value;0")
+Call:C:triple(14)("Into;r")
+Print("triple={r}")
+Call:C:addmul(2,3,4)("Into;r")
+Print("addmul={r}")

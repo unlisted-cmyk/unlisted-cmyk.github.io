@@ -1,0 +1,5 @@
+<log+>
+Var:r("Value;0")
+Import("mathx.log+";"As;m")
+Call:m:triple(14)("Into;r")
+Print("triple={r}")

@@ -1,0 +1,7 @@
+<log->
+Var:i32:x("Value;1")
+Print("hi {x}")
+Task:t()
+{
+ Print("x")
+}

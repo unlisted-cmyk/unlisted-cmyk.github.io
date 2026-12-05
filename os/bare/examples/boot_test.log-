@@ -1,0 +1,58 @@
+<log->
+// Boot self-test used by CI (os/bare/test_boot.sh): runs under QEMU, reports on the serial port, then powers off.
+Var:u32:ticks("Value;0")
+Var:f64:mem("Value;0")
+Var:u32:rd("Value;0")
+Var:i32:i("Value;0")
+Var:i32:sum("Value;0")
+Var:str:vend("Text;")
+Var:u8:b("Size;8","Fill;0")
+
+Def:on_tick()
+{
+ Set:ticks("Value;ticks+1")
+}
+
+Print("BARE-BOOT-START")
+Cpu:Id("Leaf;0","Vendor;vend")
+If(vend.length==12)
+{
+ Print("cpu vendor ok")
+}
+Else
+{
+ Print("cpu vendor BAD")
+}
+For:i(1,101)
+{
+ Set:sum("Value;sum+i")
+}
+Print("sum={sum}")
+Set:b("Index;3","Value;300")
+Print("b3={b[3]}")
+Ram:Alloc("Size;64","Into;mem")
+Ram:Write("Addr;mem","Value;3735928559","Size;4")
+Ram:Read("Addr;mem","Size;4","Into;rd")
+If(rd==3735928559)
+{
+ Print("mem ok")
+}
+Ram:Free("Addr;mem")
+Irq:Set("N;32","Call;on_tick")
+Irq:Timer("N;32","Ms;10")
+Wait("ms;300")
+If(ticks>=10)
+{
+ Print("timer ok")
+}
+Else
+{
+ Print("timer BAD {ticks}")
+}
+Port:Out("Port;128","Value;0","Size;8")
+Screen:Resolution("Set;320;200")
+Screen:Clear()("Color;0;0;80")
+Screen:Rect(10,10,100,50)("Color;255;0;0")
+Screen:Text(12,70)("Text;LOGOS bare","Color;255;255;255")
+Print("BARE-BOOT-OK")
+Stop

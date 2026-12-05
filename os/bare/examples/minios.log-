@@ -1,0 +1,217 @@
+<log->
+// MiniOS - a tiny operating system written in Log-.
+//   Build:  ./logl --bare os/bare/examples/minios.log- --build -o minios_os
+//   Run:    qemu-system-x86_64 -kernel minios_os/kernel32.elf -serial stdio -m 128
+// It boots straight from the BIOS/GRUB (no Linux underneath): graphical screen, PS/2 keyboard + mouse, timer, a shell.
+
+Screen:Resolution("Set;640;400")
+
+Var:str:l0("Text;MiniOS 0.1 - written in Log-")
+Var:str:l1("Text;Type 'help' for the list of commands.")
+Var:str:l2("Text;")
+Var:str:l3("Text;")
+Var:str:l4("Text;")
+Var:str:l5("Text;")
+Var:str:l6("Text;")
+Var:str:l7("Text;")
+Var:str:l8("Text;")
+Var:str:l9("Text;")
+Var:str:inp("Text;")
+Var:str:tmp("Text;")
+Var:str:vendor("Text;")
+Var:str:brand("Text;")
+Var:i32:secs("Value;0")
+Var:i32:accent("Value;0")
+Var:i32:ar("Value;80")
+Var:i32:ag("Value;200")
+Var:i32:ab("Value;120")
+Var:f64:mem("Value;0")
+Var:u32:rd("Value;0")
+Var:i32:i("Value;0")
+Var:u32:t0("Value;0")
+Var:u32:t1("Value;0")
+
+Def:scroll()
+{
+ Set:l0("Text;{l1}")
+ Set:l1("Text;{l2}")
+ Set:l2("Text;{l3}")
+ Set:l3("Text;{l4}")
+ Set:l4("Text;{l5}")
+ Set:l5("Text;{l6}")
+ Set:l6("Text;{l7}")
+ Set:l7("Text;{l8}")
+ Set:l8("Text;{l9}")
+}
+
+Def:draw()
+{
+ Screen:Clear()("Color;10;12;20")
+ Screen:Rect(0,0,640,18)("Color;ar;ag;ab")
+ Screen:Text(6,1)("Text;MiniOS","Color;0;0;0")
+ Screen:Text(460,1)("Text;up {secs}s   mouse {mx},{my}","Color;0;0;0")
+ Screen:Text(8,26)("Text;{l0}","Color;220;220;220")
+ Screen:Text(8,42)("Text;{l1}","Color;220;220;220")
+ Screen:Text(8,58)("Text;{l2}","Color;220;220;220")
+ Screen:Text(8,74)("Text;{l3}","Color;220;220;220")
+ Screen:Text(8,90)("Text;{l4}","Color;220;220;220")
+ Screen:Text(8,106)("Text;{l5}","Color;220;220;220")
+ Screen:Text(8,122)("Text;{l6}","Color;220;220;220")
+ Screen:Text(8,138)("Text;{l7}","Color;220;220;220")
+ Screen:Text(8,154)("Text;{l8}","Color;220;220;220")
+ Screen:Text(8,170)("Text;{l9}","Color;220;220;220")
+ Screen:Rect(0,368,640,32)("Color;22;26;40")
+ Screen:Text(8,376)("Text;> {inp}_","Color;ar;ag;ab")
+ Screen:Line(mx,my,mx+9,my+6)("Color;255;255;255")
+ Screen:Line(mx,my,mx+4,my+11)("Color;255;255;255")
+ Screen:Line(mx+9,my+6,mx+4,my+11)("Color;255;255;255")
+ Screen:Show()
+}
+
+Def:say()
+{
+ Call:scroll()
+ Set:l9("Text;{tmp}")
+}
+
+Def:run()
+{
+ Set:tmp("Text;> {inp}")
+ Call:say()
+ If(inp=='help')
+ {
+  Set:tmp("Text;help about ticks cpu mem time color clear beep reboot off")
+  Call:say()
+ }
+ ElseIf(inp=='about')
+ {
+  Set:tmp("Text;MiniOS: kernel, drivers and shell are Log- code compiled by logl --bare")
+  Call:say()
+ }
+ ElseIf(inp=='ticks')
+ {
+  Cpu:Tick("Into;t0")
+  Set:tmp("Text;cpu timestamp counter = {t0}")
+  Call:say()
+ }
+ ElseIf(inp=='cpu')
+ {
+  Cpu:Id("Leaf;0","Vendor;vendor")
+  Set:tmp("Text;vendor: {vendor}")
+  Call:say()
+  Cpu:Id("Leaf;2147483650","Text;brand")
+  Set:tmp("Text;brand:  {brand}")
+  Call:say()
+ }
+ ElseIf(inp=='mem')
+ {
+  Ram:Alloc("Size;4096","Into;mem")
+  Ram:Write("Addr;mem","Value;3735928559","Size;4")
+  Ram:Read("Addr;mem","Size;4","Into;rd")
+  Set:tmp("Text;allocated 4096 bytes at {mem}, wrote and read back {rd}")
+  Call:say()
+  Ram:Free("Addr;mem")
+ }
+ ElseIf(inp=='time')
+ {
+  Set:tmp("Text;uptime {secs} seconds")
+  Call:say()
+ }
+ ElseIf(inp=='color')
+ {
+  Set:accent("Value;(accent+1)%4")
+  Switch(accent)
+  {
+   Case(0)
+   {
+    Set:ar("Value;80")
+    Set:ag("Value;200")
+    Set:ab("Value;120")
+   }
+   Case(1)
+   {
+    Set:ar("Value;90")
+    Set:ag("Value;160")
+    Set:ab("Value;255")
+   }
+   Case(2)
+   {
+    Set:ar("Value;255")
+    Set:ag("Value;170")
+    Set:ab("Value;60")
+   }
+   Default
+   {
+    Set:ar("Value;230")
+    Set:ag("Value;90")
+    Set:ab("Value;200")
+   }
+  }
+ }
+ ElseIf(inp=='clear')
+ {
+  Repeat(10)
+  {
+   Call:scroll()
+   Set:l9("Text;")
+  }
+ }
+ ElseIf(inp=='beep')
+ {
+  Sound("Freq;880","Ms;150")
+ }
+ ElseIf(inp=='reboot')
+ {
+  Cpu:Reset()
+ }
+ ElseIf(inp=='off')
+ {
+  Set:tmp("Text;Powering off...")
+  Call:say()
+  Call:draw()
+  Cpu:Poweroff()
+ }
+ ElseIf(inp.length>0)
+ {
+  Set:tmp("Text;unknown command: {inp}")
+  Call:say()
+ }
+ Set:inp("Text;")
+}
+
+On:Key("Down")
+{
+ If(key=='Enter')
+ {
+  Call:run()
+ }
+ ElseIf(key=='Backspace')
+ {
+  Set:inp("Value;inp.slice(0,-1)")
+ }
+ ElseIf(key.length==1)
+ {
+  If(inp.length<60)
+  {
+   Set:inp("Text;{inp}{key}")
+  }
+ }
+ Call:draw()
+}
+
+On:Mouse("move")
+{
+ Call:draw()
+}
+
+On:Timer("Every;1000")
+{
+ Set:secs("Value;secs+1")
+ Call:draw()
+}
+
+Call:draw()
+Loop
+{
+ Wait("ms;10")
+}

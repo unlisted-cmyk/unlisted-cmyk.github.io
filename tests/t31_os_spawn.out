@@ -1,0 +1,11 @@
+Compiled with no errors (0 warning(s)).
+lee: uno
+
+lee: dos
+
+vivo=true
+code=0
+vivo=false
+sleep code=143
+ERROR l.26: Os:Spawn: the Id eco is already running
+rc=2

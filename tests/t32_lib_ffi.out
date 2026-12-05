@@ -1,0 +1,9 @@
+Compiled with no errors (0 warning(s)).
+pow=1024
+sqrt=12
+cos exists=true
+strlen=10
+abs=7
+toupper=65
+ERROR l.19: Lib:Call: the function funcion_inexistente does not exist in that library
+rc=2

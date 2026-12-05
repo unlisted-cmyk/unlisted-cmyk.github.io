@@ -1,0 +1,98 @@
+<log->
+Var:str:cmd("Text;help")
+Var:str:msg("Text;")
+Var:i32:n("Value;3")
+Var:f64:z("Value;0")
+Var:f64:vals("List;1.5,2.25,-3")
+Var:i32:grid("Size;9","Fill;1")
+Var:i32:x("Value;0")
+Var:i32:y("Value;0")
+
+Def:show(a,b)
+{
+ Print("show {a} {b}")
+}
+Def:noret()
+{
+ Print("in noret")
+ Return
+}
+Def:early(v)
+{
+ If(v>5)
+ {
+  Return("Value;1")
+ }
+ Return("Value;0")
+}
+
+Switch(cmd)
+{
+ Case('help')
+ {
+  Print("help requested")
+ }
+ Case('quit','exit')
+ {
+  Print("bye")
+ }
+ Default
+ {
+  Print("unknown")
+ }
+}
+Set:msg("Text;n={n} cmd={cmd} v1={vals[1]}")
+Print("{msg}")
+Set:cmd("Text;exit")
+Switch(cmd)
+{
+ Case('help')
+ {
+  Print("help requested")
+ }
+ Case('quit','exit')
+ {
+  Print("bye")
+ }
+}
+Call:show(1,2)
+Call:noret()
+Call:early(9)("Into;z")
+Print("early={z}")
+Call:early(2)("Into;z")
+Print("early={z}")
+Set:x("Value;0")
+While(x<3)
+{
+ Set:y("Value;0")
+ While(y<3)
+ {
+  Set:grid("Index;x*3+y","Value;x*10+y")
+  Set:y("Value;y+1")
+ }
+ Set:x("Value;x+1")
+}
+Print("grid {grid[0]} {grid[4]} {grid[8]}")
+Set:z("Value;1/0")
+Print("inf {z}")
+Set:z("Value;-1/0")
+Print("ninf {z}")
+Set:z("Value;0/0")
+Print("nan {z}")
+Print("neg mod {-7%3} {7%-3} {-7.5%2}")
+Print("half {10/4} {1/8} {2.5*4}")
+Print("cmp {3==3} {3!=3} {2<1} {'a'<'b'} {'x'=='x'}")
+Set:n("Value;0")
+Repeat(100)
+{
+ Set:n("Value;n+1")
+ If(n==7)
+ {
+  Break
+ }
+}
+Print("n={n}")
+Wait("ms;2")
+Print("before stop")
+Stop
+Print("never")
