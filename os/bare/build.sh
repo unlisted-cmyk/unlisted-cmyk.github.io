@@ -6,7 +6,7 @@ set -e
 cd "$(dirname "$0")"
 CC=${CC:-gcc}
 PROG=${PROG:-$(ls *.c | grep -v '^rt_\|^ext_' | head -1 | sed 's/\.c$//')}
-CF="-std=gnu11 -O2 -Wall -Wno-misleading-indentation -Wno-unused-function -Wno-unused-variable -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -mno-red-zone -mcmodel=small -msse2 -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns -nostdlib"
+CF="-std=gnu11 -O2 -Wall -Wno-misleading-indentation -Wno-unused-function -Wno-unused-variable -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -mno-red-zone -mcmodel=small -msse2 -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns -fno-tree-vectorize -fno-tree-slp-vectorize -mno-mmx -nostdlib"
 $CC $CF -c boot.S -o boot.o                           # no video request: what QEMU -kernel accepts
 $CC $CF -Wa,--defsym,MB_VIDEO=1 -c boot.S -o boot_video.o   # asks GRUB for a 1024x768x32 framebuffer
 $CC $CF -c rt_kernel.c -o rt_kernel.o

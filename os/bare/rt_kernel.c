@@ -316,6 +316,15 @@ void rt_text(long long x, long long y, const char *s, uint32_t c, long long size
 /* ---------------------------------------------------------------- start */
 void kmain(uint32_t mbi, uint32_t magic){
   ser_init(); ser_put('A');
+  {   /* make sure SSE/x87 are usable (EM=0, TS=0, MP=1, NE=1, OSFXSR, OSXMMEXCPT) - writing the registers again here also refreshes the CPU's cached mode flags */
+    uint64_t cr0, cr4;
+    __asm__ volatile("mov %%cr0,%0" : "=r"(cr0)); cr0 = (cr0 & ~(uint64_t)0xC) | 0x22; __asm__ volatile("mov %0,%%cr0" : : "r"(cr0));
+    __asm__ volatile("mov %%cr4,%0" : "=r"(cr4)); cr4 |= 0x600; __asm__ volatile("mov %0,%%cr4" : : "r"(cr4));
+    __asm__ volatile("fninit");
+  }
+  ser_put('G');
+  __asm__ volatile("pxor %%xmm0,%%xmm0" : : : "xmm0"); ser_put('S');
+  { volatile double dd = 1.5; dd = dd * 2.0; if(dd == 3.0) ser_put('T'); }
   uintptr_t hi = 64u << 20;
   const uint32_t *mb = (const uint32_t *)(uintptr_t)mbi;
   if(magic == 0x2BADB002u && mb){
