@@ -4,6 +4,13 @@
    ends; the supervisor then runs that program with a fresh interpreter (its data is restored from a snapshot) and goes back to the launcher. */
 #include "libk/lk.h"
 
+/* strcmp local: el kernel bare no incluye <string.h> */
+static int hk_strcmp(const char *a, const char *b){
+  while(*a && *a == *b){ a++; b++; }
+  return (unsigned char)*a - (unsigned char)*b;
+}
+#define strcmp hk_strcmp
+
 extern char __ld_start[], __ld_end[], __lb_start[], __lb_end[];     /* the interpreter's .data / .bss (linker script) */
 extern const char _initfs_start[], _initfs_end[];
 int logl_bare_main(int argc, char **argv);
