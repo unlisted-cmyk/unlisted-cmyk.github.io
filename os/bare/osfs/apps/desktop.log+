@@ -1,0 +1,129 @@
+<log+>
+// Log OS - escritorio: lista de programas, editor y ejecutar. (Editalo con tu propio editor: ¡este programa corre sobre el interprete real!)
+Var:lst("Value;''")
+Var:files("Value;[]")
+Var:name("Value;''")
+Var:code("Value;''")
+Var:pick("Value;''")
+Var:ex("Value;0")
+Var:st("Value;'F12 detiene un programa. Ctrl+Alt+Supr reinicia.'")
+
+Def:Scan()
+{
+ Set:files("Value;[]")
+ Var:g("Value;[]")
+ Host:Mkdir("File;mis")
+ Host:List("File;games";"Filter;.log+";"Into;g")
+ For:i(0,g.length)
+ {
+  Push:files("Value;'games/'+g[i]")
+ }
+ Host:List("File;mis";"Filter;.log+";"Into;g")
+ For:i(0,g.length)
+ {
+  Push:files("Value;'mis/'+g[i]")
+ }
+ Var:o("Value;''")
+ Set:o("Value;files.join('|')")
+ UI:Set("Id;lst";"Options;{o}")
+}
+
+UI:Title("Id;t1";"Text;Log OS - programas")
+UI:Label("Id;msg";"Text;{st}")
+UI:Break("Id;b0")
+UI:List("Id;lst";"Options; ";"Rows;7")
+UI:Break("Id;b1")
+UI:Button("Id;run";"Label;Ejecutar")
+UI:Button("Id;edit";"Label;Editar")
+UI:Button("Id;new";"Label;Nuevo")
+UI:Button("Id;del";"Label;Borrar")
+UI:Button("Id;off";"Label;Apagar")
+UI:Break("Id;b2")
+UI:TextBox("Id;nm";"Label;Archivo";"Value;mis/nuevo.log+")
+UI:Button("Id;save";"Label;Guardar")
+UI:Button("Id;saverun";"Label;Guardar y ejecutar")
+UI:Break("Id;b3")
+UI:TextArea("Id;src";"Rows;12";"Value;";"Syntax;log+")
+
+Def:Launch(p)
+{
+ Host:Write("File;run/next";"Value;p";"Raw;1")
+ Stop
+}
+
+Def:Say(m)
+{
+ UI:Set("Id;msg";"Text;{m}")
+}
+
+On:run
+{
+ UI:Get("Id;lst")("Into;pick")
+ If(pick=='')
+ {
+  Call:Say('Elige un programa de la lista')
+ }
+ Else
+ {
+  Call:Launch(pick)
+ }
+}
+
+On:edit
+{
+ UI:Get("Id;lst")("Into;pick")
+ If(pick=='')
+ {
+  Call:Say('Elige un programa de la lista')
+ }
+ Else
+ {
+  Host:Read("File;{pick}";"Into;code")
+  UI:Set("Id;src";"Value;code")
+  UI:Set("Id;nm";"Value;pick")
+  Call:Say('Editando '+pick)
+ }
+}
+
+On:new
+{
+ Var:tpl("Value;'<log+>\nPrint(1+1)\n'")
+ UI:Set("Id;src";"Value;tpl")
+ UI:Set("Id;nm";"Value;'mis/nuevo.log+'")
+ Call:Say('Archivo nuevo: escribe el programa y pulsa Guardar')
+}
+
+On:save
+{
+ UI:Get("Id;nm")("Into;name")
+ UI:Get("Id;src")("Into;code")
+ Host:Write("File;{name}";"Value;code";"Raw;1")
+ Call:Scan()
+ Call:Say('Guardado: '+name)
+}
+
+On:saverun
+{
+ UI:Get("Id;nm")("Into;name")
+ UI:Get("Id;src")("Into;code")
+ Host:Write("File;{name}";"Value;code";"Raw;1")
+ Call:Launch(name)
+}
+
+On:del
+{
+ UI:Get("Id;lst")("Into;pick")
+ If(pick!='')
+ {
+  Host:Delete("File;{pick}")
+  Call:Scan()
+  Call:Say('Borrado: '+pick)
+ }
+}
+
+On:off
+{
+ Os:Poweroff("Force;1")
+}
+
+Call:Scan()

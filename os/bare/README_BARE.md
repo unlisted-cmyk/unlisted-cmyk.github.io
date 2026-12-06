@@ -73,3 +73,17 @@ En Log-: `Call:C:nombre(a,b)("Into;r")` llama a `double c_nombre(double a, doubl
 
 Kernel en 1 MiB; pila de 64 KiB; heap desde el fin del kernel hasta el final de la RAM que informa el multiboot;
 0–4 GB mapeados 1:1 (los 3–4 GB sin caché, para MMIO/framebuffer); tablas de páginas de 2 MiB.
+
+## Log OS: the real interpreter on bare metal (windows, editor, games)
+
+`sh os/bare/build_os.sh [dir]` builds a bootable kernel that runs **logl.c itself** (not a second interpreter) on top of `libk`, a small C library
+(`os/bare/libk`: memory, printf/scanf, x87 math, RAM file system, cooperative threads, time ...). The interpreter's window system draws straight on the
+framebuffer and reads the PS/2 keyboard and mouse (`NB_BARE` backend in logl.c). The supervisor (`os_kernel.c`) runs one program at a time; each run starts
+from a snapshot of the interpreter's data.
+
+* Desktop (`osfs/apps/desktop.log+`, written in Log+): list of programs, **Ejecutar / Editar / Nuevo / Borrar / Apagar**, text editor with syntax colours,
+  **Guardar** and **Guardar y ejecutar**. Your programs live in `mis/` (RAM disk: they are lost when the machine is switched off).
+* Games (`osfs/games/*.log+`): snake, pong, breakout, dibujo. Add yours there and rebuild.
+* **F12** stops the running program and returns to the desktop. **Ctrl+Alt+Del** reboots.
+* QEMU: `qemu-system-x86_64 -kernel logos-kernel32.elf -m 512 -vga std`  (or boot `logos.iso`; VirtualBox: type Other/Unknown 64-bit, 256 MB+, ISO as CD).
+* Test: `sh os/bare/test_os.sh` (boots in QEMU, drives the mouse, checks the screen). Libk alone is tested on Linux: `sh os/bare/libk/test_host.sh logl.c out/logl-k && bash os/bare/libk/run_libk.sh out/logl-k`.

@@ -241,7 +241,11 @@ typedef struct Scope Scope;
 typedef struct Task Task;
 typedef struct Stmt Stmt;
 typedef struct { jmp_buf *jb; char err[1024]; Scope *cur; int depth, tick; Task *task; Val retv; } Th;
+#ifdef LOGL_BARE   /* bare metal: threads are cooperative and libk swaps this pointer when it switches threads (no TLS segment on the bare machine) */
+static Th *T; void *logl_tls_get(void){ return T; } void logl_tls_set(void *v){ T = (Th *)v; }
+#else
 static __thread Th *T;
+#endif
 static pthread_mutex_t GIL = PTHREAD_MUTEX_INITIALIZER;
 static int nthreads = 0;
 
@@ -5642,10 +5646,48 @@ static void wb_close(void){ if(WB.hw && !WB.dead) PostMessage(WB.hw, WM_APP, 0, 
 static NBack NB_WIN = { "win32", wb_open, wb_poll, wb_blit, wb_beep, wb_close, 0 };
 #endif
 
+#ifdef LOGL_BARE
+/* ---- backend: the machine itself (the bare-metal OS): the kernel's framebuffer + PS/2 keyboard and mouse. The compositor draws the cursor. ---- */
+int hal_screen(int *w, int *h); void hal_present(const uint32_t *px, int w, int h); int hal_key_pop(char *key16, int *down);
+int hal_mouse_pop(int *kind, int *x, int *y, int *b); void hal_beep(double f, double ms); void hal_screen_release(void);
+static struct { int w, h, mods, btn, mx, my; NEv oq[24]; int nq, qh; } BK;
+static int bk_open(int *w, int *h, const char *title){ (void)title; if(!hal_screen(&BK.w, &BK.h)) return 0; *w = BK.w; *h = BK.h; BK.mods = BK.btn = BK.nq = BK.qh = 0; BK.mx = BK.w / 2; BK.my = BK.h / 2; return 1; }
+static void bk_close(void){ hal_screen_release(); }
+static void bk_push(const NEv *e){ if(BK.nq < 24) BK.oq[BK.nq++] = *e; }
+static void bk_pump(void){
+  char k[16]; int d, kind, x, y, b;
+  while(hal_key_pop(k, &d)){
+    int m = !strcmp(k, "Shift") ? NM_SHIFT : !strcmp(k, "Control") ? NM_CTRL : !strcmp(k, "Alt") ? NM_ALT : 0; if(m){ if(d) BK.mods |= m; else BK.mods &= ~m; }
+    NEv e; memset(&e, 0, sizeof e); e.t = NE_KEY; e.b = d; e.mods = BK.mods; snprintf(e.key, sizeof e.key, "%s", k); bk_push(&e);
+    if(d && k[0] && !k[1] && !(BK.mods & (NM_CTRL | NM_ALT))){ NEv c = e; c.t = NE_CHAR; c.b = 0; c.txt[0] = k[0]; c.txt[1] = 0; bk_push(&c); }
+  }
+  while(hal_mouse_pop(&kind, &x, &y, &b)){
+    NEv e; memset(&e, 0, sizeof e); e.x = BK.mx = x; e.y = BK.my = y;
+    if(kind == 0){ e.t = NE_MOVE; e.b = BK.btn; } else { int bi = b == 2 ? 2 : b == 3 ? 1 : 0; int bit = bi == 0 ? 1 : bi == 2 ? 2 : 4; if(kind == 1) BK.btn |= bit; else BK.btn &= ~bit; e.t = kind == 1 ? NE_DOWN : NE_UP; e.b = bi; }
+    bk_push(&e);
+  }
+}
+static int bk_poll(NEv *e, int ms){
+  double end = now() + ms / 1000.0;
+  for(;;){
+    if(BK.qh >= BK.nq){ BK.qh = BK.nq = 0; bk_pump(); }
+    if(BK.qh < BK.nq){ *e = BK.oq[BK.qh++]; return 1; }
+    if(now() >= end) return 0;
+    usleep(2000);
+  }
+}
+static void bk_blit(const uint32_t *px, int w, int h){ hal_present(px, w, h); }
+static void bk_beep(double f, double ms){ hal_beep(f, ms); }
+static NBack NB_BARE = { "bare-metal", bk_open, bk_poll, bk_blit, bk_beep, bk_close, 1 };
+#endif
+
 /* ---- choosing and starting the backend ---- */
 static NBack *nw_pick(const char *want){
   if(want && !strcmp(want, "test")) return &NB_TEST;
   if(getenv("LOGL_NW_SCRIPT") && (!want || !*want)) return &NB_TEST;
+#ifdef LOGL_BARE
+  if(!(want && !strcmp(want, "none")) && !getenv("LOGL_NW_SCRIPT")) return &NB_BARE;
+#endif
 #ifdef _WIN32
   return &NB_WIN;
 #else
@@ -7384,7 +7426,7 @@ static const struct { const char *name; const char *data; } BARE_FILES[] = {
 "typedef struct { uint16_t lo, sel; uint8_t ist, attr; uint16_t mid; uint32_t hi, zero; } __attribute__((packed)) Gate;\n"
 "static Gate idt[256];\n"
 "static void (*ufn[256])(void); static uint8_t upend[256]; static int uon = 1, upending;\n"
-"static volatile uint64_t ticks_ms;\n"
+"static volatile uint64_t ticks_ms, beep_end;\n"
 "static uint32_t tperiod[256], tcount[256]; static int ntm;\n"
 "static void pic_init(void){\n"
 "  outb(0x20, 0x11); io_wait(); outb(0xA0, 0x11); io_wait(); outb(0x21, 0x20); io_wait(); outb(0xA1, 0x28); io_wait();\n"
@@ -7417,7 +7459,7 @@ static const struct { const char *name; const char *data; } BARE_FILES[] = {
 "    halt_forever();\n"
 "  }\n"
 "  if(v == 32){\n"
-"    ticks_ms++;\n"
+"    ticks_ms++; if(beep_end && ticks_ms >= beep_end){ beep_end = 0; outb(0x61, inb(0x61) & 0xFC); }\n"
 "    if(ntm) for(int i = 0; i < 256; i++) if(tperiod[i] && ++tcount[i] >= tperiod[i]){ tcount[i] = 0; call_user(i); }\n"
 "  } else if(v == 33) kbd_irq(); else if(v == 44) mouse_irq();\n"
 "  if(v >= 32 && v < 48){ if(v >= 40) outb(0xA0, 0x20); outb(0x20, 0x20); }\n"
@@ -7439,9 +7481,9 @@ static const struct { const char *name; const char *data; } BARE_FILES[] = {
 "static const char *const SC[128] = {0,\"Escape\",\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"0\",\"-\",\"=\",\"Backspace\",\"Tab\",\"q\",\"w\",\"e\",\"r\",\"t\",\"y\",\"u\",\"i\",\"o\",\"p\",\"[\",\"]\",\"Enter\",\"Control\",\"a\",\"s\",\"d\",\"f\",\"g\",\"h\",\"j\",\"k\",\"l\",\";\",\"'\",\"`\",\"Shift\",\"\\\\\",\"z\",\"x\",\"c\",\"v\",\"b\",\"n\",\"m\",\",\",\".\",\"/\",\"Shift\",\"*\",\"Alt\",\" \",\"CapsLock\",\"F1\",\"F2\",\"F3\",\"F4\",\"F5\",\"F6\",\"F7\",\"F8\",\"F9\",\"F10\",\"NumLock\",\"ScrollLock\",\"Home\",\"ArrowUp\",\"PageUp\",\"-\",\"ArrowLeft\",\"5\",\"ArrowRight\",\"+\",\"End\",\"ArrowDown\",\"PageDown\",\"Insert\",\"Delete\",0,0,0,\"F11\",\"F12\"};\n"
 "static const char SHF[] = \"!@#$%^&*()\";\n"
 "static int shift_, ext_, caps_;\n"
-"static void kpush(const char *k, int down){ int n = (kqt + 1) & 63; if(n == kqh) return; int i = 0; while(k[i] && i < 15){ kq[kqt].key[i] = k[i]; i++; } kq[kqt].key[i] = 0; kq[kqt].down = down; kqt = n; }\n"
-"static void kbd_irq(void){\n"
-"  uint8_t s = inb(0x60);\n"
+"static void (*kbd_hook)(const char *, int);   /* OS mode: F12 = stop the program, Ctrl+Alt+Del = reboot */\n"
+"static void kpush(const char *k, int down){ if(kbd_hook) kbd_hook(k, down); int n = (kqt + 1) & 63; if(n == kqh) return; int i = 0; while(k[i] && i < 15){ kq[kqt].key[i] = k[i]; i++; } kq[kqt].key[i] = 0; kq[kqt].down = down; __asm__ volatile(\"\" : : : \"memory\"); kqt = n; }\n"
+"static void kbd_byte(uint8_t s){\n"
 "  if(s == 0xE0){ ext_ = 1; return; }\n"
 "  int down = !(s & 0x80); int code = s & 0x7F; const char *k = code < 128 \? SC[code] : 0;\n"
 "  if(ext_){\n"
@@ -7464,26 +7506,33 @@ static const struct { const char *name; const char *data; } BARE_FILES[] = {
 "  } else kpush(k, down);\n"
 "}\n"
 "static int m_state, m_b0, m_dx; static int mdirty_x, mdirty_y;\n"
-"static void mpush(int kind, int b){ int n = (mqt + 1) & 63; if(n == mqh) return; mq[mqt].kind = kind; mq[mqt].x = (int)rt_mx; mq[mqt].y = (int)rt_my; mq[mqt].b = b; mqt = n; }\n"
+"static void mpush(int kind, int b){ int n = (mqt + 1) & 63; if(n == mqh) return; mq[mqt].kind = kind; mq[mqt].x = (int)rt_mx; mq[mqt].y = (int)rt_my; mq[mqt].b = b; __asm__ volatile(\"\" : : : \"memory\"); mqt = n; }\n"
 "static int cvw = 0, cvh = 0;\n"
-"static void mouse_irq(void){\n"
-"  uint8_t d = inb(0x60);\n"
-"  if(m_state == 0){ if(!(d & 8)) return; m_b0 = d; m_state = 1; return; }\n"
+"static void mouse_byte(uint8_t d){\n"
+"  { static uint64_t last; if(m_state && ticks_ms - last > 40) m_state = 0; last = ticks_ms; }   /* lost byte: resynchronise on the next packet */\n"
+"  if(m_state == 0){ if(!(d & 8) || (d & 0xC0)) return; m_b0 = d; m_state = 1; return; }\n"
 "  if(m_state == 1){ m_dx = (int8_t)d; m_state = 2; return; }\n"
 "  m_state = 0; int dy = (int8_t)d; int dx = m_dx; if(m_b0 & 0x40) dx = 0; if(m_b0 & 0x80) dy = 0;\n"
 "  int ox = (int)rt_mx, oy = (int)rt_my; int w = cvw \? cvw : (int)fb_w, h = cvh \? cvh : (int)fb_h;\n"
 "  rt_mx += dx; rt_my -= dy; if(rt_mx < 0) rt_mx = 0; if(rt_my < 0) rt_my = 0; if(rt_mx > w - 1) rt_mx = w - 1; if(rt_my > h - 1) rt_my = h - 1;\n"
 "  if((int)rt_mx != ox || (int)rt_my != oy) mpush(0, 0);\n"
-"  static int pb; int nb = m_b0 & 3; if(nb != pb){ int ch = nb ^ pb; if(ch & nb) mpush(1, (nb & 2) \? 2 : 1); if(ch & ~nb) mpush(2, 0); pb = nb; }\n"
+"  static int pb; int nb = m_b0 & 7; if(nb != pb){ for(int k = 0; k < 3; k++){ int bit = 1 << k; if((nb ^ pb) & bit) mpush((nb & bit) \? 1 : 2, k == 0 \? 1 : k == 1 \? 2 : 3); } pb = nb; }   /* b: 1 left, 2 right, 3 middle (on release too) */\n"
 "  (void)mdirty_x; (void)mdirty_y;\n"
 "}\n"
+"/* both IRQ 1 and IRQ 12 read the same controller: take every pending byte and route it by the \"aux\" status bit (a mouse byte read by the\n"
+"   keyboard handler, or the reverse, was what made the pointer jump) */\n"
+"static void ps2_drain(void){\n"
+"  for(int n = 0; n < 32; n++){ uint8_t st = inb(0x64); if(!(st & 1)) break; uint8_t b = inb(0x60); if(st & 0x20) mouse_byte(b); else kbd_byte(b); }\n"
+"}\n"
+"static void kbd_irq(void){ ps2_drain(); }\n"
+"static void mouse_irq(void){ ps2_drain(); }\n"
 "static void kbc_wait_w(void){ for(int i = 0; i < 100000 && (inb(0x64) & 2); i++) ; }\n"
 "static void kbc_wait_r(void){ for(int i = 0; i < 100000 && !(inb(0x64) & 1); i++) ; }\n"
 "static void mouse_cmd(uint8_t c){ kbc_wait_w(); outb(0x64, 0xD4); kbc_wait_w(); outb(0x60, c); kbc_wait_r(); (void)inb(0x60); }\n"
 "static void ps2_init(void){\n"
 "  kbc_wait_w(); outb(0x64, 0xA8); kbc_wait_w(); outb(0x64, 0x20); kbc_wait_r(); uint8_t cfg = inb(0x60); cfg |= 3; cfg &= (uint8_t)~0x10; cfg &= (uint8_t)~0x20;\n"
 "  kbc_wait_w(); outb(0x64, 0x60); kbc_wait_w(); outb(0x60, cfg);\n"
-"  mouse_cmd(0xF6); mouse_cmd(0xF4);\n"
+"  mouse_cmd(0xF6); mouse_cmd(0xF3); mouse_cmd(100); mouse_cmd(0xE8); mouse_cmd(2); mouse_cmd(0xE6); mouse_cmd(0xF4);\n"
 "  while(inb(0x64) & 1) (void)inb(0x60);\n"
 "}\n"
 "static char kdn[16][16]; static int kdc;\n"
@@ -7603,7 +7652,11 @@ static const struct { const char *name; const char *data; } BARE_FILES[] = {
 "  __asm__ volatile(\"sti\"); ser_put('F'); puts_(\"\\n\");\n"
 "  log_main();\n"
 "  for(;;){ rt_idle(); if(!nk && !nm_ && !nt && !ntm && !bb){ puts_(\"[end]\\n\"); rt_poweroff(); } }\n"
-"}\n"},
+"}\n"
+"\n"
+"#ifdef OS_MODE\n"
+"#include \"os_kernel.c\"\n"
+"#endif\n"},
 {"rt_host.c",
 "/* rt_host.c - runs a --bare program as an ordinary Linux process (for differential tests against the interpreter).\n"
 "   Ports and interrupts are simulated (no hardware), the screen is an in-memory buffer. */\n"

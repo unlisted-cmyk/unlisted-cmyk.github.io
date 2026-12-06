@@ -1,0 +1,113 @@
+<log+>
+// Breakout: flechas izquierda/derecha, Esc para salir
+Screen:Resolution("Set;640;480")
+Var:px("Value;280")
+Var:sp("Value;0")
+Var:bx("Value;320")
+Var:by("Value;380")
+Var:vx("Value;3")
+Var:vy("Value;-4")
+Var:alive("Value;[]")
+Var:score("Value;0")
+Var:lives("Value;3")
+
+Def:Fill()
+{
+ Set:alive("Value;[]")
+ For:i(0,40)
+ {
+  Push:alive("Value;1")
+ }
+}
+
+Def:Draw()
+{
+ Screen:Clear("Color;#0b1020")
+ For:i(0,40)
+ {
+  If(alive[i]==1)
+  {
+   Screen:Rect((i%10)*64+2,40+floor(i/10)*24,60,20)("Color;#60a5fa")
+  }
+ }
+ Screen:Rect(px,450,80,10)("Color;#4ade80")
+ Screen:Rect(bx,by,10,10)("Color;white")
+ Screen:Text(8,8)("Text;Puntos {score}   Vidas {lives}";"Color;white")
+ If(lives<=0)
+ {
+  Screen:Text(250,230)("Text;FIN - Esc para salir";"Color;yellow")
+ }
+}
+
+Call:Fill()
+
+On:Key("Down")
+{
+ If(key=='ArrowLeft')
+ {
+  Set:sp("Value;-8")
+ }
+ If(key=='ArrowRight')
+ {
+  Set:sp("Value;8")
+ }
+ If(key=='Escape')
+ {
+  Stop
+ }
+}
+On:Key("Up")
+{
+ Set:sp("Value;0")
+}
+
+Task:game
+{
+ Loop
+ {
+  If(lives>0)
+  {
+   Set:px("Value;clamp(px+sp,0,560)")
+   Set:bx("Value;bx+vx")
+   Set:by("Value;by+vy")
+   If(bx<0 || bx>630)
+   {
+    Set:vx("Value;-vx")
+   }
+   If(by<0)
+   {
+    Set:vy("Value;-vy")
+   }
+   If(by>=440 && by<=455 && bx>=px-8 && bx<=px+80)
+   {
+    Set:vy("Value;-abs(vy)")
+    Set:vx("Value;(bx-(px+40))/10")
+   }
+   If(by>480)
+   {
+    Set:lives("Value;lives-1")
+    Set:bx("Value;320")
+    Set:by("Value;380")
+    Set:vy("Value;-4")
+   }
+   If(by>=40 && by<136)
+   {
+    Var:c("Value;floor(bx/64)")
+    Var:r("Value;floor((by-40)/24)")
+    Var:i("Value;r*10+c")
+    If(i>=0 && i<40)
+    {
+     If(alive[i]==1)
+     {
+      Remove:alive("Index;i")
+      Insert:alive("Index;i";"Value;0")
+      Set:vy("Value;-vy")
+      Set:score("Value;score+10")
+     }
+    }
+   }
+  }
+  Call:Draw()
+  Wait("ms;16")
+ }
+}

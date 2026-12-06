@@ -1,0 +1,55 @@
+<log+>
+// Dibujo libre: arrastra el mouse para pintar, teclas 1-5 cambian el color, C borra, Esc sale
+Screen:Resolution("Set;640;480")
+Var:col("Value;'white'")
+Var:down("Value;0")
+Screen:Clear("Color;#0b1020")
+Screen:Text(8,8)("Text;Mouse = pintar | 1-5 color | C borrar | Esc salir";"Color;#94a3b8")
+
+On:Mouse("down")
+{
+ Set:down("Value;1")
+ Screen:Circle(mx,my,4)("Color;{col}";"Fill;1")
+}
+On:Mouse("up")
+{
+ Set:down("Value;0")
+}
+On:Mouse("move")
+{
+ If(down==1)
+ {
+  Screen:Circle(mx,my,4)("Color;{col}";"Fill;1")
+ }
+}
+On:Key("Down")
+{
+ If(key=='1')
+ {
+  Set:col("Value;'white'")
+ }
+ If(key=='2')
+ {
+  Set:col("Value;'#4ade80'")
+ }
+ If(key=='3')
+ {
+  Set:col("Value;'#f87171'")
+ }
+ If(key=='4')
+ {
+  Set:col("Value;'#60a5fa'")
+ }
+ If(key=='5')
+ {
+  Set:col("Value;'#facc15'")
+ }
+ If(key=='c')
+ {
+  Screen:Clear("Color;#0b1020")
+ }
+ If(key=='Escape')
+ {
+  Stop
+ }
+}

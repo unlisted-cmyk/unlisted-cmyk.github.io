@@ -1,0 +1,93 @@
+<log+>
+// Pong contra la computadora: flechas arriba/abajo, Esc para salir
+Screen:Resolution("Set;640;480")
+Var:py("Value;200")
+Var:cy("Value;200")
+Var:bx("Value;320")
+Var:by("Value;240")
+Var:vx("Value;4")
+Var:vy("Value;3")
+Var:sp("Value;0")
+Var:sc("Value;0")
+Var:sm("Value;0")
+
+Def:Draw()
+{
+ Screen:Clear("Color;#0b1020")
+ Screen:Rect(318,0,4,480)("Color;#334155")
+ Screen:Rect(20,py,10,80)("Color;#4ade80")
+ Screen:Rect(610,cy,10,80)("Color;#f87171")
+ Screen:Rect(bx,by,10,10)("Color;white")
+ Screen:Text(280,8)("Text;{sm}   {sc}";"Color;white")
+}
+
+Def:Serve()
+{
+ Set:bx("Value;320")
+ Set:by("Value;240")
+ Set:vx("Value;-4")
+ Set:vy("Value;3")
+}
+
+On:Key("Down")
+{
+ If(key=='ArrowUp')
+ {
+  Set:sp("Value;-7")
+ }
+ If(key=='ArrowDown')
+ {
+  Set:sp("Value;7")
+ }
+ If(key=='Escape')
+ {
+  Stop
+ }
+}
+On:Key("Up")
+{
+ Set:sp("Value;0")
+}
+
+Task:game
+{
+ Loop
+ {
+  Set:py("Value;clamp(py+sp,0,400)")
+  Set:bx("Value;bx+vx")
+  Set:by("Value;by+vy")
+  If(by<0 || by>470)
+  {
+   Set:vy("Value;-vy")
+  }
+  If(bx<=30 && bx>=20 && by>=py-8 && by<=py+80)
+  {
+   Set:vx("Value;abs(vx)+0.3")
+  }
+  If(bx>=600 && bx<=610 && by>=cy-8 && by<=cy+80)
+  {
+   Set:vx("Value;-abs(vx)-0.3")
+  }
+  If(bx<0)
+  {
+   Set:sc("Value;sc+1")
+   Call:Serve()
+  }
+  If(bx>640)
+  {
+   Set:sm("Value;sm+1")
+   Call:Serve()
+   Set:vx("Value;4")
+  }
+  If(by>cy+40)
+  {
+   Set:cy("Value;min(400,cy+4)")
+  }
+  If(by<cy+40)
+  {
+   Set:cy("Value;max(0,cy-4)")
+  }
+  Call:Draw()
+  Wait("ms;16")
+ }
+}

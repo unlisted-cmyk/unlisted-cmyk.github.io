@@ -134,7 +134,7 @@ typedef struct { uint64_t r15, r14, r13, r12, r11, r10, r9, r8, rdi, rsi, rbp, r
 typedef struct { uint16_t lo, sel; uint8_t ist, attr; uint16_t mid; uint32_t hi, zero; } __attribute__((packed)) Gate;
 static Gate idt[256];
 static void (*ufn[256])(void); static uint8_t upend[256]; static int uon = 1, upending;
-static volatile uint64_t ticks_ms;
+static volatile uint64_t ticks_ms, beep_end;
 static uint32_t tperiod[256], tcount[256]; static int ntm;
 static void pic_init(void){
   outb(0x20, 0x11); io_wait(); outb(0xA0, 0x11); io_wait(); outb(0x21, 0x20); io_wait(); outb(0xA1, 0x28); io_wait();
@@ -167,7 +167,7 @@ void isr_dispatch(Frame *f){
     halt_forever();
   }
   if(v == 32){
-    ticks_ms++;
+    ticks_ms++; if(beep_end && ticks_ms >= beep_end){ beep_end = 0; outb(0x61, inb(0x61) & 0xFC); }
     if(ntm) for(int i = 0; i < 256; i++) if(tperiod[i] && ++tcount[i] >= tperiod[i]){ tcount[i] = 0; call_user(i); }
   } else if(v == 33) kbd_irq(); else if(v == 44) mouse_irq();
   if(v >= 32 && v < 48){ if(v >= 40) outb(0xA0, 0x20); outb(0x20, 0x20); }
@@ -189,9 +189,9 @@ static KEv kq[64]; static volatile int kqh, kqt; static MEv mq[64]; static volat
 static const char *const SC[128] = {0,"Escape","1","2","3","4","5","6","7","8","9","0","-","=","Backspace","Tab","q","w","e","r","t","y","u","i","o","p","[","]","Enter","Control","a","s","d","f","g","h","j","k","l",";","'","`","Shift","\\","z","x","c","v","b","n","m",",",".","/","Shift","*","Alt"," ","CapsLock","F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","NumLock","ScrollLock","Home","ArrowUp","PageUp","-","ArrowLeft","5","ArrowRight","+","End","ArrowDown","PageDown","Insert","Delete",0,0,0,"F11","F12"};
 static const char SHF[] = "!@#$%^&*()";
 static int shift_, ext_, caps_;
-static void kpush(const char *k, int down){ int n = (kqt + 1) & 63; if(n == kqh) return; int i = 0; while(k[i] && i < 15){ kq[kqt].key[i] = k[i]; i++; } kq[kqt].key[i] = 0; kq[kqt].down = down; kqt = n; }
-static void kbd_irq(void){
-  uint8_t s = inb(0x60);
+static void (*kbd_hook)(const char *, int);   /* OS mode: F12 = stop the program, Ctrl+Alt+Del = reboot */
+static void kpush(const char *k, int down){ if(kbd_hook) kbd_hook(k, down); int n = (kqt + 1) & 63; if(n == kqh) return; int i = 0; while(k[i] && i < 15){ kq[kqt].key[i] = k[i]; i++; } kq[kqt].key[i] = 0; kq[kqt].down = down; __asm__ volatile("" : : : "memory"); kqt = n; }
+static void kbd_byte(uint8_t s){
   if(s == 0xE0){ ext_ = 1; return; }
   int down = !(s & 0x80); int code = s & 0x7F; const char *k = code < 128 ? SC[code] : 0;
   if(ext_){
@@ -214,26 +214,33 @@ static void kbd_irq(void){
   } else kpush(k, down);
 }
 static int m_state, m_b0, m_dx; static int mdirty_x, mdirty_y;
-static void mpush(int kind, int b){ int n = (mqt + 1) & 63; if(n == mqh) return; mq[mqt].kind = kind; mq[mqt].x = (int)rt_mx; mq[mqt].y = (int)rt_my; mq[mqt].b = b; mqt = n; }
+static void mpush(int kind, int b){ int n = (mqt + 1) & 63; if(n == mqh) return; mq[mqt].kind = kind; mq[mqt].x = (int)rt_mx; mq[mqt].y = (int)rt_my; mq[mqt].b = b; __asm__ volatile("" : : : "memory"); mqt = n; }
 static int cvw = 0, cvh = 0;
-static void mouse_irq(void){
-  uint8_t d = inb(0x60);
-  if(m_state == 0){ if(!(d & 8)) return; m_b0 = d; m_state = 1; return; }
+static void mouse_byte(uint8_t d){
+  { static uint64_t last; if(m_state && ticks_ms - last > 40) m_state = 0; last = ticks_ms; }   /* lost byte: resynchronise on the next packet */
+  if(m_state == 0){ if(!(d & 8) || (d & 0xC0)) return; m_b0 = d; m_state = 1; return; }
   if(m_state == 1){ m_dx = (int8_t)d; m_state = 2; return; }
   m_state = 0; int dy = (int8_t)d; int dx = m_dx; if(m_b0 & 0x40) dx = 0; if(m_b0 & 0x80) dy = 0;
   int ox = (int)rt_mx, oy = (int)rt_my; int w = cvw ? cvw : (int)fb_w, h = cvh ? cvh : (int)fb_h;
   rt_mx += dx; rt_my -= dy; if(rt_mx < 0) rt_mx = 0; if(rt_my < 0) rt_my = 0; if(rt_mx > w - 1) rt_mx = w - 1; if(rt_my > h - 1) rt_my = h - 1;
   if((int)rt_mx != ox || (int)rt_my != oy) mpush(0, 0);
-  static int pb; int nb = m_b0 & 3; if(nb != pb){ int ch = nb ^ pb; if(ch & nb) mpush(1, (nb & 2) ? 2 : 1); if(ch & ~nb) mpush(2, 0); pb = nb; }
+  static int pb; int nb = m_b0 & 7; if(nb != pb){ for(int k = 0; k < 3; k++){ int bit = 1 << k; if((nb ^ pb) & bit) mpush((nb & bit) ? 1 : 2, k == 0 ? 1 : k == 1 ? 2 : 3); } pb = nb; }   /* b: 1 left, 2 right, 3 middle (on release too) */
   (void)mdirty_x; (void)mdirty_y;
 }
+/* both IRQ 1 and IRQ 12 read the same controller: take every pending byte and route it by the "aux" status bit (a mouse byte read by the
+   keyboard handler, or the reverse, was what made the pointer jump) */
+static void ps2_drain(void){
+  for(int n = 0; n < 32; n++){ uint8_t st = inb(0x64); if(!(st & 1)) break; uint8_t b = inb(0x60); if(st & 0x20) mouse_byte(b); else kbd_byte(b); }
+}
+static void kbd_irq(void){ ps2_drain(); }
+static void mouse_irq(void){ ps2_drain(); }
 static void kbc_wait_w(void){ for(int i = 0; i < 100000 && (inb(0x64) & 2); i++) ; }
 static void kbc_wait_r(void){ for(int i = 0; i < 100000 && !(inb(0x64) & 1); i++) ; }
 static void mouse_cmd(uint8_t c){ kbc_wait_w(); outb(0x64, 0xD4); kbc_wait_w(); outb(0x60, c); kbc_wait_r(); (void)inb(0x60); }
 static void ps2_init(void){
   kbc_wait_w(); outb(0x64, 0xA8); kbc_wait_w(); outb(0x64, 0x20); kbc_wait_r(); uint8_t cfg = inb(0x60); cfg |= 3; cfg &= (uint8_t)~0x10; cfg &= (uint8_t)~0x20;
   kbc_wait_w(); outb(0x64, 0x60); kbc_wait_w(); outb(0x60, cfg);
-  mouse_cmd(0xF6); mouse_cmd(0xF4);
+  mouse_cmd(0xF6); mouse_cmd(0xF3); mouse_cmd(100); mouse_cmd(0xE8); mouse_cmd(2); mouse_cmd(0xE6); mouse_cmd(0xF4);
   while(inb(0x64) & 1) (void)inb(0x60);
 }
 static char kdn[16][16]; static int kdc;
@@ -354,3 +361,7 @@ void kmain(uint32_t mbi, uint32_t magic){
   log_main();
   for(;;){ rt_idle(); if(!nk && !nm_ && !nt && !ntm && !bb){ puts_("[end]\n"); rt_poweroff(); } }
 }
+
+#ifdef OS_MODE
+#include "os_kernel.c"
+#endif
