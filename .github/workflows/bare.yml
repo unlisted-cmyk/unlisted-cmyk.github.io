@@ -46,6 +46,23 @@ jobs:
           ./logl --bare os/bare/examples/minios.log- --build -o minios_os
           ls -la minios_os
           (printf 'sendkey h\nsendkey e\nsendkey l\nsendkey p\nsendkey ret\n'; sleep 3; printf 'screendump minios.ppm\n'; sleep 1; printf 'quit\n') | timeout 60 qemu-system-x86_64 -kernel minios_os/kernel32.elf -m 128 -display none -monitor stdio -serial file:minios_serial.log >/dev/null 2>&1 || true
+    
+      - name: Log OS (interprete real en el OS) - arranque + mouse
+        run: sh os/bare/test_os.sh logos_out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logos-os
+          path: |
+            logos_out/logos.iso
+            logos_out/logos-kernel.elf
+            logos_out/logos-kernel32.elf
+            logos_out/launcher.png
+            logos_out/game.png
+            logos_out/back.png
+            logos_out/serial.log
+            logos_out/qemu.out
+      
       - uses: actions/upload-artifact@v4
         if: always()
         with:
