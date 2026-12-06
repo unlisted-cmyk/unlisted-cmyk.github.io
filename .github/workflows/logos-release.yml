@@ -1,0 +1,35 @@
+name: Log OS (ISO para el release)
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  os-iso:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Herramientas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y grub-pc-bin xorriso mtools
+      - name: Compilar el OS
+        run: |
+          sh os/bare/build_os.sh dist_os
+          test -f dist_os/logos.iso
+          cp dist_os/logos.iso logl-os.iso
+          cp dist_os/logos-kernel.elf logl-os-kernel.elf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: logl-os
+          path: |
+            logl-os.iso
+            logl-os-kernel.elf
+      - name: Adjuntar al release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            logl-os.iso
+            logl-os-kernel.elf
