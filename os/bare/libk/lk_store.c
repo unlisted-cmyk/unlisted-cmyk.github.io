@@ -3,6 +3,7 @@
    A later record for the same path replaces the earlier one; kind 2 deletes.  Records are numbered (seq) so that old garbage after a compaction is never taken for data;
    a record whose checksum fails (a write cut by a power-off) ends the log.  A disk that is neither blank nor ours is NEVER touched. */
 #include "lk.h"
+#include <string.h>
 
 #define SEC 512u
 #define MAGIC 0x4C4F4752u
