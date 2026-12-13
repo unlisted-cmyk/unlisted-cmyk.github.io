@@ -15,6 +15,9 @@ void hal_poweroff(void){ sc(231, 0, 0, 0, 0, 0, 0); for(;;); }
 void hal_reboot(void){ sc(231, 0, 0, 0, 0, 0, 0); for(;;); }
 void hal_heap(void **b, size_t *n){ size_t sz = (size_t)768 << 20; void *p = (void *)sc(9, 0, (long)sz, 3, 0x22, -1, 0); *b = p; *n = sz; }
 const void *hal_initfs(size_t *n){ if(n) *n = 0; return NULL; }
+static long disk_fd = -1;
+int hal_disk_open(uint64_t *sectors){ const char *p = getenv("LIBK_DISK"); if(!p || !*p) return 0; disk_fd = sc(2, (long)p, 2, 0, 0, 0, 0); if(disk_fd < 0) return 0; long sz = sc(8, disk_fd, 0, 2, 0, 0, 0); if(sz < 0) return 0; *sectors = (uint64_t)sz / 512; return 1; }
+int hal_disk_rw(int w, uint64_t lba, unsigned n, void *buf){ long r = sc(w ? 18 : 17, disk_fd, (long)buf, (long)n * 512, (long)(lba * 512), 0, 0); return r == (long)n * 512 ? 0 : -1; }
 
 /* copy a host directory tree into the RAM file system */
 struct dent { unsigned long ino, off; unsigned short reclen; unsigned char type; char name[]; };
@@ -40,6 +43,7 @@ void hosted_start(long *sp){
   int argc = (int)sp[0]; char **argv = (char **)(sp + 1); char **envp = argv + argc + 1;
   libk_init(); for(char **e = envp; *e; e++){ char *eq = strchr(*e, '='); if(eq){ char k[128]; size_t kl = (size_t)(eq - *e); if(kl < sizeof k){ memcpy(k, *e, kl); k[kl] = 0; libk_setenv(k, eq + 1); } } }
   load_tree("tests", 0); load_tree("docs", 0);
+  if(getenv("LIBK_DISK")){ int mr = libk_store_mount(); if(mr) hal_write(1, "[disk] mount failed\n", 20); }
 #ifdef LIBK_MULTI   /* test of the OS supervisor's logic: run every program of the command line in turn, restoring the interpreter's data between runs */
   extern char __start_logl_data[], __stop_logl_data[], __start_logl_bss[], __stop_logl_bss[];
   size_t dn = (size_t)(__stop_logl_data - __start_logl_data); char *bk = lk_pmalloc(dn + 16); memcpy(bk, __start_logl_data, dn); int rc = 0;
@@ -63,3 +67,4 @@ void hal_present(const uint32_t *px, int w, int h){ (void)px; (void)w; (void)h; 
 int hal_key_pop(char *k, int *d){ (void)k; (void)d; return 0; }
 int hal_mouse_pop(int *a, int *b, int *c, int *d){ (void)a; (void)b; (void)c; (void)d; return 0; }
 void hal_beep(double f, double ms){ (void)f; (void)ms; }
+void hal_cursor(int x, int y){ (void)x; (void)y; }

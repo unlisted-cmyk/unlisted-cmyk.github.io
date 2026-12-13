@@ -5,17 +5,23 @@ set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); OUT=${1:-$ROOT/os/out-bare}; mkdir -p "$OUT"
 sh "$ROOT/os/bare/build_os.sh" "$OUT"
 KERNEL="$OUT/logos-kernel32.elf"
-rm -f "$OUT/serial.log" "$OUT/launcher.ppm" "$OUT/game.ppm"
+rm -f "$OUT/serial.log" "$OUT/serial_b.log" "$OUT/launcher.ppm" "$OUT/game.ppm" "$OUT/back.ppm" "$OUT/disk.img"
+dd if=/dev/zero of="$OUT/disk.img" bs=1M count=16 2>/dev/null
 {
   # wait (up to 90 s) until the kernel says it started, then give the launcher time to draw
   i=0; while [ $i -lt 90 ] && ! grep -q "Log OS: running" "$OUT/serial.log" 2>/dev/null; do sleep 1; i=$((i+1)); done
   sleep 12; echo "screendump $OUT/launcher.ppm"; sleep 1
+  echo "mouse_move -3000 -3000"; sleep 1; echo "mouse_move 221 213"; sleep 1; echo "mouse_button 1"; sleep 1; echo "mouse_button 0"; sleep 2
+  echo "mouse_move 96 36"; sleep 1; echo "mouse_button 1"; sleep 1; echo "mouse_button 0"; sleep 3
   echo "mouse_move -3000 -3000"; sleep 1; echo "mouse_move 60 82"; sleep 1; echo "mouse_button 1"; sleep 1; echo "mouse_button 0"; sleep 1
   echo "mouse_move -6 131"; sleep 1; echo "mouse_button 1"; sleep 1; echo "mouse_button 0"; sleep 15
   echo "screendump $OUT/game.ppm"; sleep 1
   echo "sendkey esc"; sleep 8
   echo "screendump $OUT/back.ppm"; sleep 1; echo quit
-} | timeout 240 qemu-system-x86_64 -cpu qemu64 -kernel "$KERNEL" -m 512 -vga std -display none -no-reboot -monitor stdio -serial "file:$OUT/serial.log" >"$OUT/qemu.out" 2>&1 || true
+} | timeout 240 qemu-system-x86_64 -cpu qemu64 -kernel "$KERNEL" -m 512 -vga std -display none -no-reboot -drive file="$OUT/disk.img",format=raw,if=ide -monitor stdio -serial "file:$OUT/serial.log" >"$OUT/qemu.out" 2>&1 || true
+# second boot with the same disk: do the saved files come back?
+{ i=0; while [ $i -lt 90 ] && ! grep -q "restaurados" "$OUT/serial_b.log" 2>/dev/null; do sleep 1; i=$((i+1)); done; sleep 2; echo quit; } | timeout 150 qemu-system-x86_64 -cpu qemu64 -kernel "$KERNEL" -m 512 -vga std -display none -no-reboot -drive file="$OUT/disk.img",format=raw,if=ide -monitor stdio -serial "file:$OUT/serial_b.log" >/dev/null 2>&1 || true
+echo "--- serial (2nd boot):"; grep "\[disk\]" "$OUT/serial_b.log" 2>/dev/null || echo "(nothing)"
 echo "--- serial:"; head -c 4000 "$OUT/serial.log" 2>/dev/null || true; echo
 python3 - "$OUT" <<'PY'
 import sys, zlib, struct, os
@@ -51,5 +57,13 @@ else: print('WARNING: the game was not seen (mouse or launching failed) - see ga
 b = res['back']
 if b and count(b, (0x60, 0xa5, 0xfa)) < 100 and len(set(b[2][k:k+3] for k in range(0, len(b[2]), 3 * 7))) >= 6: print('OK: Esc returned to the launcher')
 else: print('WARNING: back to the launcher not seen')
+try: sa = open(os.path.join(out, 'serial.log'), errors='replace').read()
+except Exception: sa = ''
+try: sb = open(os.path.join(out, 'serial_b.log'), errors='replace').read()
+except Exception: sb = ''
+if '[disk] guardado' in sa: print('OK: a file was saved to the disk')
+else: print('WARNING: nothing was saved to the disk (no IDE disk found? see serial.log)')
+if '[disk] restaurados' in sb and 'restaurados 0 ' not in sb: print('OK: after a reboot the saved files came back')
+else: print('WARNING: the saved files did not come back after reboot')
 sys.exit(0 if ok else 1)
 PY

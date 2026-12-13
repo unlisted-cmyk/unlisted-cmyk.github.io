@@ -87,3 +87,10 @@ from a snapshot of the interpreter's data.
 * **F12** stops the running program and returns to the desktop. **Ctrl+Alt+Del** reboots.
 * QEMU: `qemu-system-x86_64 -kernel logos-kernel32.elf -m 512 -vga std`  (or boot `logos.iso`; VirtualBox: type Other/Unknown 64-bit, 256 MB+, ISO as CD).
 * Test: `sh os/bare/test_os.sh` (boots in QEMU, drives the mouse, checks the screen). Libk alone is tested on Linux: `sh os/bare/libk/test_host.sh logl.c out/logl-k && bash os/bare/libk/run_libk.sh out/logl-k`.
+
+### Speed and disk (v2.6)
+* The cursor is drawn by the kernel straight on the screen (it follows the mouse even while the interpreter is busy), only the pixels that changed are written to the framebuffer, and mouse moves are merged.
+  The GRUB menu offers **640x480 (smoothest)**, **800x600 (default)**, **1024x768** and a *safe mode* (no resolution requested from GRUB). Under emulation (UTM on an iPad) use 640x480 or 800x600.
+* **Disk**: add an empty **IDE** disk to the VM (VirtualBox: IDE controller; UTM: machine *Standard PC (i440FX + PIIX)* and a drive with interface *IDE*; QEMU: `-drive file=disk.img,format=raw,if=ide`).
+  Everything saved under `mis/` and `datos/` is written to it and comes back after a reboot. A disk that already has other data is never touched. (SATA/AHCI, which is what the Q35 machine uses, is not supported yet.)
+* libk's store (`libk/lk_store.c`) is tested on Linux with a file as the disk: `LIBK_DISK=disk.img out/logl-k program.log+ --root / --allow-all`.

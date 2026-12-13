@@ -4702,6 +4702,7 @@ typedef struct NBack {
   void (*beep)(double f, double ms);
   void (*close)(void);
   int swcur;                                        /* no cursor of its own: the compositor draws one */
+  int fastcur;                                      /* the backend moves the cursor itself, at once: a plain mouse move does not need a repaint right away */
 } NBack;
 
 /* 8x16 bitmap font, Latin-1 (U+0020..U+00FF). Glyphs rasterized from GNU Unifont (SIL OFL 1.1 / GPLv2+ with font-embedding exception), https://unifoundry.com/unifont/ */
@@ -5268,10 +5269,12 @@ static void nw_beep_queue(void){
   for(char *p = snd, *e; p && *p; p = e ? e + 1 : NULL){ e = strchr(p, ';'); if(e) *e = 0; double f = 0, ms = 0; if(sscanf(p, "%lf,%lf", &f, &ms) == 2 && f > 0 && ms > 0) NS.back->beep(f, ms); }
 }
 static void *nw_main(void *a){
-  (void)a; NBack *B = NS.back; NEv e; double lastpaint = 0; int need = 1; unsigned lfv = 0;
+  (void)a; NBack *B = NS.back; NEv e; double lastpaint = 0; int need = 1, pmove = 0; unsigned lfv = 0;
   while(!S.win.closed){
     int got = B->poll(&e, 12);
-    while(got){ nw_event(&e); need = 1; got = B->poll(&e, 0); }
+    while(got){ nw_event(&e); if(e.t == NE_MOVE && B->fastcur) pmove = 1; else need = 1; got = B->poll(&e, 0); }
+    if(pmove && now() - lastpaint > 0.07){ need = 1; }
+    if(need) pmove = 0;
     if(nw_sync()) need = 1;
     pthread_mutex_lock(&WM);
     if(S.win.fver != lfv && S.win.fd){ size_t n = (size_t)S.win.fw * S.win.fh * 3; if(NS.fw != S.win.fw || NS.fh != S.win.fh) NS.fr = xr(NS.fr, n); memcpy(NS.fr, S.win.fd, n); NS.fw = S.win.fw; NS.fh = S.win.fh; lfv = S.win.fver; need = 1; }
@@ -5649,11 +5652,11 @@ static NBack NB_WIN = { "win32", wb_open, wb_poll, wb_blit, wb_beep, wb_close, 0
 #ifdef LOGL_BARE
 /* ---- backend: the machine itself (the bare-metal OS): the kernel's framebuffer + PS/2 keyboard and mouse. The compositor draws the cursor. ---- */
 int hal_screen(int *w, int *h); void hal_present(const uint32_t *px, int w, int h); int hal_key_pop(char *key16, int *down);
-int hal_mouse_pop(int *kind, int *x, int *y, int *b); void hal_beep(double f, double ms); void hal_screen_release(void);
+int hal_mouse_pop(int *kind, int *x, int *y, int *b); void hal_beep(double f, double ms); void hal_screen_release(void); void hal_cursor(int x, int y);
 static struct { int w, h, mods, btn, mx, my; NEv oq[24]; int nq, qh; } BK;
 static int bk_open(int *w, int *h, const char *title){ (void)title; if(!hal_screen(&BK.w, &BK.h)) return 0; *w = BK.w; *h = BK.h; BK.mods = BK.btn = BK.nq = BK.qh = 0; BK.mx = BK.w / 2; BK.my = BK.h / 2; return 1; }
 static void bk_close(void){ hal_screen_release(); }
-static void bk_push(const NEv *e){ if(BK.nq < 24) BK.oq[BK.nq++] = *e; }
+static void bk_push(const NEv *e){ if(e->t == NE_MOVE && BK.nq > BK.qh && BK.oq[BK.nq - 1].t == NE_MOVE){ BK.oq[BK.nq - 1] = *e; return; } if(BK.nq < 24) BK.oq[BK.nq++] = *e; }   /* moves are merged: only the latest matters */
 static void bk_pump(void){
   char k[16]; int d, kind, x, y, b;
   while(hal_key_pop(k, &d)){
@@ -5664,7 +5667,7 @@ static void bk_pump(void){
   while(hal_mouse_pop(&kind, &x, &y, &b)){
     NEv e; memset(&e, 0, sizeof e); e.x = BK.mx = x; e.y = BK.my = y;
     if(kind == 0){ e.t = NE_MOVE; e.b = BK.btn; } else { int bi = b == 2 ? 2 : b == 3 ? 1 : 0; int bit = bi == 0 ? 1 : bi == 2 ? 2 : 4; if(kind == 1) BK.btn |= bit; else BK.btn &= ~bit; e.t = kind == 1 ? NE_DOWN : NE_UP; e.b = bi; }
-    bk_push(&e);
+    hal_cursor(x, y); bk_push(&e);
   }
 }
 static int bk_poll(NEv *e, int ms){
@@ -5678,7 +5681,7 @@ static int bk_poll(NEv *e, int ms){
 }
 static void bk_blit(const uint32_t *px, int w, int h){ hal_present(px, w, h); }
 static void bk_beep(double f, double ms){ hal_beep(f, ms); }
-static NBack NB_BARE = { "bare-metal", bk_open, bk_poll, bk_blit, bk_beep, bk_close, 1 };
+static NBack NB_BARE = { "bare-metal", bk_open, bk_poll, bk_blit, bk_beep, bk_close, 0, 1 };
 #endif
 
 /* ---- choosing and starting the backend ---- */
@@ -7720,7 +7723,11 @@ static const struct { const char *name; const char *data; } BARE_FILES[] = {
 ".long MB_CHECKSUM\n"
 ".long 0, 0, 0, 0, 0                     /* address fields (unused: ELF) */\n"
 ".long 0                                 /* linear graphics mode */\n"
-".long 1024, 768, 32\n"
+".ifndef MB_W\n"
+".set MB_W, 1024\n"
+".set MB_H, 768\n"
+".endif\n"
+".long MB_W, MB_H, 32\n"
 "\n"
 ".section .bootdata, \"aw\", @nobits\n"
 ".align 4096\n"

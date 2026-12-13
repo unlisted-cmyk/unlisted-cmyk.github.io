@@ -7,12 +7,14 @@ Var:code("Value;''")
 Var:pick("Value;''")
 Var:ex("Value;0")
 Var:st("Value;'F12 detiene un programa. Ctrl+Alt+Supr reinicia.'")
+Var:dsk("Value;''")
 
 Def:Scan()
 {
  Set:files("Value;[]")
  Var:g("Value;[]")
  Host:Mkdir("File;mis")
+ Host:Mkdir("File;datos")
  Host:List("File;games";"Filter;.log+";"Into;g")
  For:i(0,g.length)
  {
@@ -79,9 +81,14 @@ On:edit
  Else
  {
   Host:Read("File;{pick}";"Into;code")
+  Set:name("Value;pick")
+  If(pick.indexOf('games/')==0)
+  {
+   Set:name("Value;'mis/'+pick.slice(6)")
+  }
   UI:Set("Id;src";"Value;code")
-  UI:Set("Id;nm";"Value;pick")
-  Call:Say('Editando '+pick)
+  UI:Set("Id;nm";"Value;name")
+  Call:Say('Editando '+pick+' - se guardara como '+name)
  }
 }
 
@@ -126,4 +133,6 @@ On:off
  Os:Poweroff("Force;1")
 }
 
+Host:Read("File;run/disk";"Into;dsk")
+UI:Set("Id;msg";"Text;{dsk}")
 Call:Scan()

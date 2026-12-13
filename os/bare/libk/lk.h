@@ -19,6 +19,9 @@ void     hal_poweroff(void);
 void     hal_reboot(void);
 void     hal_heap(void **base, size_t *size);             /* the memory the library may use */
 const void *hal_initfs(size_t *size);                     /* tar archive with the initial files, or NULL */
+/* block device (the first ATA disk; the test host uses a file): sectors of 512 bytes */
+int      hal_disk_open(uint64_t *sectors);                /* 1 if there is a disk (its size in sectors), 0 if not */
+int      hal_disk_rw(int write, uint64_t lba, unsigned count, void *buf);   /* 0 = ok */
 
 /* ---- library entry points used by the kernel / the host ---- */
 void libk_init(void);                                     /* once at boot */
@@ -34,6 +37,10 @@ void *libk_stack_alloc(size_t n);
 
 int  libk_run(int (*fn)(void *), void *arg, size_t stack);   /* run one program (fresh heap) on its own stack; returns its exit code */
 int  libk_fs_put(const char *path, const void *data, size_t n);
+int  libk_fs_del(const char *path);                       /* remove a file without telling the persistence hook */
+/* persistence: the RAM file system calls this after a writable file is closed (kind 1), or after a file is removed (kind 2) */
+extern void (*libk_persist_cb)(int kind, const char *path, const void *data, size_t n);
+int  libk_store_mount(void);                              /* restore the saved files from the disk and start saving; <0 = no usable disk */
 const void *libk_fs_get(const char *path, size_t *n);
 void *lk_pmalloc(size_t n); void lk_pfree(void *p);
 void libk_clear_abort(void);

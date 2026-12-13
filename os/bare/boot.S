@@ -15,7 +15,11 @@
 .long MB_CHECKSUM
 .long 0, 0, 0, 0, 0                     /* address fields (unused: ELF) */
 .long 0                                 /* linear graphics mode */
-.long 1024, 768, 32
+.ifndef MB_W
+.set MB_W, 1024
+.set MB_H, 768
+.endif
+.long MB_W, MB_H, 32
 
 .section .bootdata, "aw", @nobits
 .align 4096

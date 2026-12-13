@@ -94,7 +94,9 @@ int open(const char *path, int flags, ...){
   for(int i = 3; i < LK_MAXFD; i++) if(!fds[i].used){ fds[i].used = 1; fds[i].n = f; fds[i].pos = (flags & O_APPEND) ? f->size : 0; fds[i].flags = flags; return i; }
   errno = EMFILE; return -1;
 }
-int close(int fd){ FD *d = fd_get(fd); if(!d){ if(fd >= 0 && fd < 3) return 0; return -1; } d->used = 0; return 0; }
+void (*libk_persist_cb)(int kind, const char *path, const void *data, size_t n);
+int close(int fd){ FD *d = fd_get(fd); if(!d){ if(fd >= 0 && fd < 3) return 0; return -1; } d->used = 0;
+  if(libk_persist_cb && (d->flags & O_ACCMODE) != O_RDONLY && !d->n->isdir && !d->n->special) libk_persist_cb(1, d->n->path, d->n->data, d->n->size); return 0; }
 
 /* console input: line buffered, with echo and backspace */
 static char con_line[512]; static int con_len, con_pos, con_ready;
@@ -128,7 +130,7 @@ off_t lseek(int fd, off_t off, int wh){ FD *d = fd_get(fd); if(!d){ if(fd >= 0 &
 ssize_t pread(int fd, void *b, size_t n, off_t o){ FD *d = fd_get(fd); if(!d) return -1; size_t sv = d->pos; d->pos = (size_t)o; ssize_t r = read(fd, b, n); d->pos = sv; return r; }
 ssize_t pwrite(int fd, const void *b, size_t n, off_t o){ FD *d = fd_get(fd); if(!d) return -1; size_t sv = d->pos; int fl = d->flags; d->flags &= ~O_APPEND; d->pos = (size_t)o; ssize_t r = write(fd, b, n); d->pos = sv; d->flags = fl; return r; }
 int ftruncate(int fd, off_t n){ FD *d = fd_get(fd); if(!d) return -1; if(fs_grow(d->n, (size_t)n + 1)) return -1; if((size_t)n > d->n->size) memset(d->n->data + d->n->size, 0, (size_t)n - d->n->size); d->n->size = (size_t)n; return 0; }
-int fsync(int fd){ (void)fd; return 0; } int fdatasync(int fd){ (void)fd; return 0; }
+int fsync(int fd){ FD *d = fd_get(fd); if(d && libk_persist_cb && (d->flags & O_ACCMODE) != O_RDONLY && !d->n->isdir && !d->n->special) libk_persist_cb(1, d->n->path, d->n->data, d->n->size); return 0; } int fdatasync(int fd){ (void)fd; return 0; }
 int isatty(int fd){ return fd >= 0 && fd < 3; } int fcntl(int fd, int c, ...){ (void)fd; (void)c; return 0; }
 
 static void fill_stat(struct stat *st, FN *f){
@@ -143,7 +145,7 @@ int chmod(const char *p, mode_t m){ char abs[1100]; if(norm(p, abs)) return -1; 
 int mkdir(const char *p, mode_t m){ char abs[1100]; if(norm(p, abs)) return -1; if(fs_get(abs)){ errno = EEXIST; return -1; } return fs_new(abs, 1, m & 0777) ? 0 : -1; }
 static int has_children(const char *abs){ size_t l = strlen(abs); for(int i = 0; i < n_nodes; i++){ const char *q = nodes[i]->path; if(!strncmp(q, abs, l) && (abs[l - 1] == '/' ? q[l] : q[l] == '/') && strcmp(q, abs)) return 1; } return 0; }
 int rmdir(const char *p){ char abs[1100]; if(norm(p, abs)) return -1; FN *f = fs_get(abs); if(!f){ errno = ENOENT; return -1; } if(!f->isdir){ errno = ENOTDIR; return -1; } if(!strcmp(abs, "/") || has_children(abs)){ errno = ENOTEMPTY; return -1; } fs_del(f); return 0; }
-int unlink(const char *p){ char abs[1100]; if(norm(p, abs)) return -1; FN *f = fs_get(abs); if(!f){ errno = ENOENT; return -1; } if(f->isdir){ errno = EISDIR; return -1; } for(int i = 3; i < LK_MAXFD; i++) if(fds[i].used && fds[i].n == f) fds[i].used = 0; fs_del(f); return 0; }
+int unlink(const char *p){ char abs[1100]; if(norm(p, abs)) return -1; FN *f = fs_get(abs); if(!f){ errno = ENOENT; return -1; } if(f->isdir){ errno = EISDIR; return -1; } for(int i = 3; i < LK_MAXFD; i++) if(fds[i].used && fds[i].n == f) fds[i].used = 0; { char sp[1100]; strcpy(sp, abs); fs_del(f); if(libk_persist_cb) libk_persist_cb(2, sp, 0, 0); } return 0; }
 int remove(const char *p){ char abs[1100]; if(norm(p, abs)) return -1; FN *f = fs_get(abs); if(!f){ errno = ENOENT; return -1; } return f->isdir ? rmdir(p) : unlink(p); }
 int rename(const char *a, const char *b){
   char x[1100], y[1100]; if(norm(a, x) || norm(b, y)) return -1; FN *f = fs_get(x); if(!f){ errno = ENOENT; return -1; } if(!strcmp(x, y)) return 0;
@@ -151,6 +153,7 @@ int rename(const char *a, const char *b){
   char par[1100]; parent_of(y, par); FN *pp = fs_get(par); if(!pp || !pp->isdir){ errno = ENOENT; return -1; }
   size_t lx = strlen(x), ly = strlen(y);
   for(int i = 0; i < n_nodes; i++){ FN *q = nodes[i]; if(q == f || (f->isdir && !strncmp(q->path, x, lx) && q->path[lx] == '/')){ char *np = lk_pmalloc(strlen(q->path) - lx + ly + 1); if(!np){ errno = ENOSPC; return -1; } strcpy(np, y); strcat(np, q->path + lx); lk_pfree(q->path); q->path = np; } }
+  if(libk_persist_cb && !f->isdir){ libk_persist_cb(2, x, 0, 0); libk_persist_cb(1, f->path, f->data, f->size); }
   return 0;
 }
 int chdir(const char *p){ char abs[1100]; if(norm(p, abs)) return -1; FN *f = fs_get(abs); if(!f || !f->isdir){ errno = f ? ENOTDIR : ENOENT; return -1; } strcpy(cwd_, abs); return 0; }
@@ -229,4 +232,5 @@ int libk_fs_put(const char *p, const void *data, size_t n){
   char abs[1100]; if(norm(p, abs)) return -1; char par[1100]; parent_of(abs, par); if(fs_mkdirp(par)) return -1;
   FN *f = fs_get(abs); if(!f) f = fs_new(abs, 0, 0644); if(!f) return -1; if(fs_grow(f, n + 1)) return -1; memcpy(f->data, data, n); f->size = n; f->mtime = hal_wall_s(); return 0;
 }
+int libk_fs_del(const char *p){ char abs[1100]; if(norm(p, abs)) return -1; FN *f = fs_get(abs); if(!f || f->isdir) return -1; fs_del(f); return 0; }
 const void *libk_fs_get(const char *p, size_t *n){ char abs[1100]; if(norm(p, abs)) return NULL; FN *f = fs_get(abs); if(!f || f->isdir) return NULL; if(n) *n = f->size; return f->data ? (const void *)f->data : (const void *)""; }
