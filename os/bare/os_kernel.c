@@ -3,6 +3,7 @@
    The supervisor below runs one program at a time: the launcher (/apps/desktop.log+) writes the name of the program the user chose to /run/next and
    ends; the supervisor then runs that program with a fresh interpreter (its data is restored from a snapshot) and goes back to the launcher. */
 #include "libk/lk.h"
+#include <string.h>
 
 extern char __ld_start[], __ld_end[], __lb_start[], __lb_end[];     /* the interpreter's .data / .bss (linker script) */
 extern const char _initfs_start[], _initfs_end[];
