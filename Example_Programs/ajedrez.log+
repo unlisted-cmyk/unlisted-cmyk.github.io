@@ -1,0 +1,1438 @@
+<log+>
+// ====================================================================
+//  AJEDREZ en Log+  -  tu contra la maquina (nivel intermedio)
+//  Toca una pieza y luego la casilla de destino.
+//  Botones (derecha): Nueva partida, Deshacer, Nivel, Lado.
+//  Piezas: P peon, C caballo, A alfil, T torre, D dama, R rey.
+//  Los peones coronan siempre a dama.
+// ====================================================================
+
+// ---------------- constantes y estado del tablero ----------------
+// El tablero es una lista de 120 casillas (10 columnas x 12 filas).
+// Casillas reales 21..98 (a8=21 ... h1=98); el borde vale 99.
+// Piezas: 1 peon, 2 caballo, 3 alfil, 4 torre, 5 dama, 6 rey.
+// Blancas positivas, negras negativas.
+Var:inf("Value;100000")
+Var:mate("Value;30000")
+Var:bd("Size;120","Fill;99")
+Var:side("Value;1")
+Var:cr("Value;15")
+Var:ep("Value;0")
+Var:ev("Value;0")
+Var:ply("Value;0")
+Var:hm("Value;0")
+Var:pk("Value;0")
+Var:rep("Value;0")
+
+// ---------------- variables de trabajo ----------------
+Var:fl("Value;0")
+Var:mf("Value;0")
+Var:mt("Value;0")
+Var:mp("Value;0")
+Var:cp("Value;0")
+Var:cs("Value;0")
+Var:rk("Value;0")
+Var:qn("Value;0")
+Var:um0("Value;0")
+Var:gb("Value;0")
+Var:nc("Value;0")
+Var:qp("Value;0")
+Var:fw("Value;0")
+Var:sr("Value;0")
+Var:v("Value;0")
+Var:w("Value;0")
+Var:tt("Value;0")
+Var:rb("Value;0")
+Var:ksd("Value;0")
+Var:qsd("Value;0")
+Var:a1("Value;0")
+Var:a2("Value;0")
+Var:a3("Value;0")
+Var:sc2("Value;0")
+Var:jj("Value;0")
+Var:pb("Value;0")
+Var:sd("Value;0")
+Var:s1("Value;0")
+Var:sv("Value;0")
+Var:asq("Value;0")
+Var:atype("Value;9")
+Var:lb("Value;0")
+Var:ld("Value;0")
+Var:ls("Value;0")
+Var:lv("Value;0")
+Var:atk("Value;0")
+Var:lg("Value;0")
+Var:lm("Value;0")
+Var:kfound("Value;0")
+Var:kq("Value;0")
+Var:kt("Value;0")
+Var:lf0("Value;0")
+Var:inchk("Value;0")
+Var:insuf("Value;0")
+Var:npw("Value;0")
+Var:nmn("Value;0")
+Var:wm("Value;0")
+Var:hz("Value;0")
+Var:atot("Value;0")
+Var:anc("Value;0")
+Var:am("Value;0")
+Var:fs("Value;0")
+Var:fv("Value;0")
+Var:sw("Value;0")
+Var:iv("Value;0")
+
+// ---------------- variables de la busqueda ----------------
+Var:nodes("Value;0")
+Var:stopf("Value;0")
+Var:tl("Value;0")
+Var:t0("Value;0")
+Var:sp("Value;0")
+Var:rsq("Value;0")
+Var:fl2("Value;0")
+Var:m("Value;0")
+Var:k("Value;0")
+Var:sc("Value;0")
+Var:bestm("Value;0")
+Var:bsc("Value;0")
+Var:bsc2("Value;0")
+Var:reach("Value;0")
+Var:rn("Value;0")
+Var:dcur("Value;1")
+Var:ra("Value;0")
+Var:bi("Value;0")
+Var:rj("Value;0")
+Var:tmp0("Value;0")
+Var:tnc("Value;0")
+Var:ttot("Value;0")
+Var:maxd("Value;5")
+Var:budget("Value;2500")
+Var:lvl("Value;2")
+
+// ---------------- variables de la interfaz ----------------
+Var:mx("Value;0")
+Var:my("Value;0")
+Var:human("Value;1")
+Var:flip("Value;0")
+Var:busy("Value;0")
+Var:over("Value;0")
+Var:sel("Value;0")
+Var:lf("Value;0")
+Var:lt("Value;0")
+Var:ck("Value;0")
+Var:tn("Value;0")
+Var:dsq("Value;0")
+Var:sx("Value;0")
+Var:sy("Value;0")
+Var:pc("Value;0")
+Var:tsq("Value;0")
+Var:ucnt("Value;0")
+Var:keep("Value;0")
+Var:hc("Value;0")
+Var:hr("Value;0")
+Var:csq("Value;0")
+Var:fnd("Value;0")
+Var:mm("Value;0")
+Var:cm("Value;0")
+Var:cnc("Value;0")
+Var:ctot("Value;0")
+Var:ckq("Value;0")
+Var:msg1("Text;")
+Var:msg2("Text;")
+Var:lastmv("Text;")
+Var:info1("Text;")
+Var:info2("Text;")
+Var:lvtxt("Text;")
+Var:sdtxt("Text;")
+Var:letters("Text;_PCATDR")
+
+// ---------------- tablas ----------------
+Var:mv("List;0,100,320,330,500,900,20000")
+Var:tbp("List;0,0,0,0,0,0,0,0,50,50,50,50,50,50,50,50,10,10,20,30,30,20,10,10,5,5,10,25,25,10,5,5,0,0,0,20,20,0,0,0,5,-5,-10,0,0,-10,-5,5,5,10,10,-20,-20,10,10,5,0,0,0,0,0,0,0,0")
+Var:tbn("List;-50,-40,-30,-30,-30,-30,-40,-50,-40,-20,0,0,0,0,-20,-40,-30,0,10,15,15,10,0,-30,-30,5,15,20,20,15,5,-30,-30,0,15,20,20,15,0,-30,-30,5,10,15,15,10,5,-30,-40,-20,0,5,5,0,-20,-40,-50,-40,-30,-30,-30,-30,-40,-50")
+Var:tbb("List;-20,-10,-10,-10,-10,-10,-10,-20,-10,0,0,0,0,0,0,-10,-10,0,5,10,10,5,0,-10,-10,5,5,10,10,5,5,-10,-10,0,10,10,10,10,0,-10,-10,10,10,10,10,10,10,-10,-10,5,0,0,0,0,5,-10,-20,-10,-10,-10,-10,-10,-10,-20")
+Var:tbr("List;0,0,0,0,0,0,0,0,5,10,10,10,10,10,10,5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,0,0,0,5,5,0,0,0")
+Var:tbq("List;-20,-10,-10,-5,-5,-10,-10,-20,-10,0,0,0,0,0,0,-10,-10,0,5,5,5,5,0,-10,-5,0,5,5,5,5,0,-5,0,0,5,5,5,5,0,-5,-10,5,5,5,5,5,0,-10,-10,0,5,0,0,0,0,-10,-20,-10,-10,-5,-5,-10,-10,-20")
+Var:tbk("List;-30,-40,-40,-50,-50,-40,-40,-30,-30,-40,-40,-50,-50,-40,-40,-30,-30,-40,-40,-50,-50,-40,-40,-30,-30,-40,-40,-50,-50,-40,-40,-30,-20,-30,-30,-40,-40,-30,-30,-20,-10,-20,-20,-20,-20,-20,-20,-10,20,20,0,0,0,0,20,20,20,30,10,0,0,10,30,20")
+Var:tbe("List;-50,-40,-30,-20,-20,-30,-40,-50,-30,-20,-10,0,0,-10,-20,-30,-30,-10,20,30,30,20,-10,-30,-30,-10,30,40,40,30,-10,-30,-30,-10,30,40,40,30,-10,-30,-30,-10,20,30,30,20,-10,-30,-30,-30,0,0,0,0,-30,-30,-50,-30,-30,-30,-30,-30,-30,-50")
+Var:pv("Size;1560","Fill;0")
+Var:crm("Size;120","Fill;15")
+Var:zk("Size;120","Fill;0")
+Var:doff("List;-21,-19,-12,-8,8,12,19,21,-11,-9,9,11,-10,-1,1,10,-11,-10,-9,-1,1,9,10,11")
+Var:ds("List;0,0,0,8,12,16,16")
+Var:dn("List;0,0,8,4,4,8,8")
+Var:noff("List;-21,-19,-12,-8,8,12,19,21")
+Var:koff("List;-11,-10,-9,-1,1,9,10,11")
+Var:soff("List;-10,-1,1,10,-11,-9,9,11")
+Var:sty("List;4,4,4,4,3,3,3,3")
+Var:back("List;4,2,3,5,6,3,2,4")
+
+// ---------------- listas de trabajo ----------------
+Var:ml("Size;2048","Fill;0")
+Var:ms("Size;2048","Fill;0")
+Var:um("Size;24","Fill;0")
+Var:uc("Size;24","Fill;0")
+Var:ucr("Size;24","Fill;0")
+Var:uep("Size;24","Fill;0")
+Var:uev("Size;24","Fill;0")
+Var:bs("Size;24","Fill;0")
+Var:mk("Size;24","Fill;0")
+Var:mn("Size;24","Fill;0")
+Var:mc("Size;24","Fill;0")
+Var:rml("Size;160","Fill;0")
+Var:tgs("Size;64","Fill;0")
+Var:tgm("Size;64","Fill;0")
+Var:tmark("Size;120","Fill;0")
+Var:hist("List;")
+Var:hk("List;")
+Var:tmp("List;")
+
+// ====================================================================
+//  Tablas de valor por casilla
+// ====================================================================
+Def:fillpv(kk,tab)
+{
+  For:fr(0,8)
+  {
+    For:fc(0,8)
+    {
+      Set:fs("Value;21+fr*10+fc")
+      Set:pv("Index;(kk+6)*120+fs","Value;mv[kk]+tab[fr*8+fc]")
+      Set:pv("Index;(6-kk)*120+fs","Value;-(mv[kk]+tab[(7-fr)*8+fc])")
+    }
+  }
+}
+
+Def:fullev()
+{
+  Set:ev("Value;0")
+  For:fi(21,99)
+  {
+    Set:fv("Value;bd[fi]")
+    If(fv!=0&&fv!=99)
+    {
+      Set:ev("Value;ev+pv[(fv+6)*120+fi]")
+    }
+  }
+}
+
+// elige la tabla del rey segun la fase (medio juego / final)
+Def:setking()
+{
+  Set:wm("Value;0")
+  For:si(21,99)
+  {
+    Set:sw("Value;abs(bd[si])")
+    If(sw>1&&sw<6)
+    {
+      If(sw==4)
+      {
+        Set:wm("Value;wm+5")
+      }
+      ElseIf(sw==5)
+      {
+        Set:wm("Value;wm+9")
+      }
+      Else
+      {
+        Set:wm("Value;wm+3")
+      }
+    }
+  }
+  If(wm<=20)
+  {
+    Call:fillpv(6,tbe)
+  }
+  Else
+  {
+    Call:fillpv(6,tbk)
+  }
+}
+
+Def:findking(col)
+{
+  Set:kfound("Value;0")
+  For:fk(21,99)
+  {
+    If(bd[fk]==6*col)
+    {
+      Set:kfound("Value;fk")
+      Break
+    }
+  }
+}
+
+// ====================================================================
+//  Ataques
+// ====================================================================
+// 1 si la casilla sq esta atacada por el bando by (1 blancas, -1 negras)
+Def:attacked(sq,by)
+{
+  Set:pb("Value;sq+10*by")
+  If(bd[pb-1]==by||bd[pb+1]==by)
+  {
+    Return("Value;1")
+  }
+  For:ak(0,8)
+  {
+    If(bd[sq+noff[ak]]==2*by)
+    {
+      Return("Value;1")
+    }
+    If(bd[sq+koff[ak]]==6*by)
+    {
+      Return("Value;1")
+    }
+  }
+  For:ak(0,8)
+  {
+    Set:sd("Value;soff[ak]")
+    Set:s1("Value;sq+sd")
+    While(bd[s1]==0)
+    {
+      Set:s1("Value;s1+sd")
+    }
+    Set:sv("Value;bd[s1]*by")
+    If(sv==5||sv==sty[ak])
+    {
+      Return("Value;1")
+    }
+  }
+  Return("Value;0")
+}
+
+// busca el atacante menos valioso de sq para el bando by
+// deja la casilla en asq (0 si no hay) y su tipo en atype
+Def:lva(sq,by)
+{
+  Set:asq("Value;0")
+  Set:atype("Value;9")
+  Set:lb("Value;sq+10*by")
+  If(bd[lb-1]==by)
+  {
+    Set:asq("Value;lb-1")
+    Set:atype("Value;1")
+  }
+  ElseIf(bd[lb+1]==by)
+  {
+    Set:asq("Value;lb+1")
+    Set:atype("Value;1")
+  }
+  If(atype>2)
+  {
+    For:lk(0,8)
+    {
+      If(bd[sq+noff[lk]]==2*by)
+      {
+        Set:asq("Value;sq+noff[lk]")
+        Set:atype("Value;2")
+        Break
+      }
+    }
+  }
+  If(atype>3)
+  {
+    For:lk(0,8)
+    {
+      Set:ld("Value;soff[lk]")
+      Set:ls("Value;sq+ld")
+      While(bd[ls]==0)
+      {
+        Set:ls("Value;ls+ld")
+      }
+      Set:lv("Value;bd[ls]*by")
+      If(lv==5||lv==sty[lk])
+      {
+        If(lv<atype)
+        {
+          Set:atype("Value;lv")
+          Set:asq("Value;ls")
+        }
+      }
+    }
+  }
+  If(atype==9)
+  {
+    For:lk(0,8)
+    {
+      If(bd[sq+koff[lk]]==6*by)
+      {
+        Set:asq("Value;sq+koff[lk]")
+        Set:atype("Value;6")
+        Break
+      }
+    }
+  }
+}
+
+// ====================================================================
+//  Hacer y deshacer movimientos
+//  Un movimiento es un numero: bandera*10000 + origen*100 + destino
+//  bandera: 0 normal, 1 salto doble de peon, 2 al paso, 3 enroque corto,
+//           4 enroque largo, 5 coronacion (a dama)
+// ====================================================================
+Def:domove(m0)
+{
+  Set:fl("Value;floor(m0/10000)")
+  Set:mf("Value;floor(m0/100)%100")
+  Set:mt("Value;m0%100")
+  Set:mp("Value;bd[mf]")
+  Set:cp("Value;bd[mt]")
+  Set:um("Index;ply","Value;m0")
+  Set:uc("Index;ply","Value;cp")
+  Set:ucr("Index;ply","Value;cr")
+  Set:uep("Index;ply","Value;ep")
+  Set:uev("Index;ply","Value;ev")
+  Set:bd("Index;mt","Value;mp")
+  Set:bd("Index;mf","Value;0")
+  Set:ev("Value;ev+pv[(mp+6)*120+mt]-pv[(mp+6)*120+mf]-pv[(cp+6)*120+mt]")
+  Set:ep("Value;0")
+  If(fl>0)
+  {
+    If(fl==1)
+    {
+      Set:ep("Value;(mf+mt)/2")
+    }
+    ElseIf(fl==2)
+    {
+      Set:cs("Value;mt+10*mp")
+      Set:ev("Value;ev-pv[(6-mp)*120+cs]")
+      Set:bd("Index;cs","Value;0")
+    }
+    ElseIf(fl==3)
+    {
+      Set:rk("Value;mp>0?4:-4")
+      Set:bd("Index;mt-1","Value;rk")
+      Set:bd("Index;mt+1","Value;0")
+      Set:ev("Value;ev+pv[(rk+6)*120+mt-1]-pv[(rk+6)*120+mt+1]")
+    }
+    ElseIf(fl==4)
+    {
+      Set:rk("Value;mp>0?4:-4")
+      Set:bd("Index;mt+1","Value;rk")
+      Set:bd("Index;mt-2","Value;0")
+      Set:ev("Value;ev+pv[(rk+6)*120+mt+1]-pv[(rk+6)*120+mt-2]")
+    }
+    Else
+    {
+      Set:qn("Value;mp>0?5:-5")
+      Set:bd("Index;mt","Value;qn")
+      Set:ev("Value;ev+pv[(qn+6)*120+mt]-pv[(mp+6)*120+mt]")
+    }
+  }
+  Set:cr("Value;cr&crm[mf]&crm[mt]")
+  Set:side("Value;-side")
+  Set:ply("Value;ply+1")
+}
+
+Def:undomove()
+{
+  Set:ply("Value;ply-1")
+  Set:side("Value;-side")
+  Set:um0("Value;um[ply]")
+  Set:fl("Value;floor(um0/10000)")
+  Set:mf("Value;floor(um0/100)%100")
+  Set:mt("Value;um0%100")
+  Set:mp("Value;bd[mt]")
+  If(fl==5)
+  {
+    Set:mp("Value;side")
+  }
+  Set:bd("Index;mf","Value;mp")
+  Set:bd("Index;mt","Value;uc[ply]")
+  If(fl>1&&fl<5)
+  {
+    If(fl==2)
+    {
+      Set:bd("Index;mt+10*mp","Value;-mp")
+    }
+    ElseIf(fl==3)
+    {
+      Set:rk("Value;mp>0?4:-4")
+      Set:bd("Index;mt+1","Value;rk")
+      Set:bd("Index;mt-1","Value;0")
+    }
+    Else
+    {
+      Set:rk("Value;mp>0?4:-4")
+      Set:bd("Index;mt-2","Value;rk")
+      Set:bd("Index;mt+1","Value;0")
+    }
+  }
+  Set:cr("Value;ucr[ply]")
+  Set:ep("Value;uep[ply]")
+  Set:ev("Value;uev[ply]")
+}
+
+// ====================================================================
+//  Generador de movimientos (pseudo-legales)
+//  Capturas ordenadas al principio de la zona del nivel, jugadas
+//  tranquilas al final (de arriba hacia abajo).
+// ====================================================================
+Def:addcap(code,vt,at)
+{
+  If(nc<64)
+  {
+    Set:sc2("Value;vt*16-at")
+    Set:jj("Value;nc")
+    While(jj>0&&ms[gb+jj-1]<sc2)
+    {
+      Set:ml("Index;gb+jj","Value;ml[gb+jj-1]")
+      Set:ms("Index;gb+jj","Value;ms[gb+jj-1]")
+      Set:jj("Value;jj-1")
+    }
+    Set:ml("Index;gb+jj","Value;code")
+    Set:ms("Index;gb+jj","Value;sc2")
+    Set:nc("Value;nc+1")
+  }
+}
+
+Def:gen()
+{
+  Set:gb("Value;ply*192")
+  Set:nc("Value;0")
+  Set:qp("Value;gb+191")
+  Set:fw("Value;-10*side")
+  Set:sr("Value;side>0?81:31")
+  For:i(21,99)
+  {
+    If(bd[i]*side>0&&bd[i]*side<7)
+    {
+      Set:v("Value;bd[i]*side")
+      If(v==1)
+      {
+        Set:tt("Value;i+fw")
+        If(bd[tt]==0)
+        {
+          If(tt<30||tt>90)
+          {
+            Call:addcap(50000+i*100+tt,9,1)
+          }
+          Else
+          {
+            Set:ml("Index;qp","Value;i*100+tt")
+            Set:qp("Value;qp-1")
+            If(i>=sr&&i<sr+8)
+            {
+              If(bd[tt+fw]==0)
+              {
+                Set:ml("Index;qp","Value;10000+i*100+tt+fw")
+                Set:qp("Value;qp-1")
+              }
+            }
+          }
+        }
+        For:pd(-1,2,2)
+        {
+          Set:tt("Value;i+fw+pd")
+          Set:w("Value;bd[tt]*side")
+          If(w<0&&w>-7)
+          {
+            If(tt<30||tt>90)
+            {
+              Call:addcap(50000+i*100+tt,8-w,1)
+            }
+            Else
+            {
+              Call:addcap(i*100+tt,-w,1)
+            }
+          }
+          ElseIf(tt==ep)
+          {
+            Call:addcap(20000+i*100+tt,1,1)
+          }
+        }
+      }
+      ElseIf(v==2||v==6)
+      {
+        For:j(ds[v],ds[v]+dn[v])
+        {
+          Set:tt("Value;i+doff[j]")
+          Set:w("Value;bd[tt]*side")
+          If(w==0)
+          {
+            Set:ml("Index;qp","Value;i*100+tt")
+            Set:qp("Value;qp-1")
+          }
+          ElseIf(w<0&&w>-7)
+          {
+            Call:addcap(i*100+tt,-w,v)
+          }
+        }
+      }
+      Else
+      {
+        For:j(ds[v],ds[v]+dn[v])
+        {
+          Set:tt("Value;i+doff[j]")
+          While(bd[tt]==0)
+          {
+            Set:ml("Index;qp","Value;i*100+tt")
+            Set:qp("Value;qp-1")
+            Set:tt("Value;tt+doff[j]")
+          }
+          Set:w("Value;bd[tt]*side")
+          If(w<0&&w>-7)
+          {
+            Call:addcap(i*100+tt,-w,v)
+          }
+        }
+      }
+    }
+  }
+  // enroques
+  Set:rb("Value;side>0?90:20")
+  Set:ksd("Value;side>0?1:4")
+  Set:qsd("Value;side>0?2:8")
+  If((cr&ksd)>0&&bd[rb+6]==0&&bd[rb+7]==0)
+  {
+    Call:attacked(rb+5,-side)("Into;a1")
+    If(a1==0)
+    {
+      Call:attacked(rb+6,-side)("Into;a2")
+      If(a2==0)
+      {
+        Call:attacked(rb+7,-side)("Into;a3")
+        If(a3==0)
+        {
+          Set:ml("Index;qp","Value;30000+(rb+5)*100+rb+7")
+          Set:qp("Value;qp-1")
+        }
+      }
+    }
+  }
+  If((cr&qsd)>0&&bd[rb+2]==0&&bd[rb+3]==0&&bd[rb+4]==0)
+  {
+    Call:attacked(rb+5,-side)("Into;a1")
+    If(a1==0)
+    {
+      Call:attacked(rb+4,-side)("Into;a2")
+      If(a2==0)
+      {
+        Call:attacked(rb+3,-side)("Into;a3")
+        If(a3==0)
+        {
+          Set:ml("Index;qp","Value;40000+(rb+5)*100+rb+3")
+          Set:qp("Value;qp-1")
+        }
+      }
+    }
+  }
+}
+
+// ====================================================================
+//  Busqueda (negamax con poda alfa-beta)
+//  Todo lo que debe sobrevivir a una llamada recursiva va en listas
+//  indexadas por ply, porque solo los parametros son locales.
+//  Con d<=0 solo se resuelven las recapturas en la casilla del
+//  ultimo movimiento (quiescencia minima).
+// ====================================================================
+Def:ab(d,al,be)
+{
+  Set:nodes("Value;nodes+1")
+  If(nodes%128==0)
+  {
+    If(t>tl)
+    {
+      Set:stopf("Value;1")
+    }
+  }
+  If(stopf==1)
+  {
+    Return("Value;0")
+  }
+  If(d<=0)
+  {
+    Set:sp("Value;side*ev")
+    If(sp>=be)
+    {
+      Return("Value;sp")
+    }
+    If(uc[ply-1]==0||ply>=14)
+    {
+      Return("Value;sp")
+    }
+    Set:rsq("Value;um[ply-1]%100")
+    Call:lva(rsq,side)
+    If(asq==0)
+    {
+      Return("Value;sp")
+    }
+    Set:bs("Index;ply","Value;sp")
+    If(sp>al)
+    {
+      Set:al("Value;sp")
+    }
+    Set:fl2("Value;(atype==1&&(rsq<30||rsq>90))?5:0")
+    Set:m("Value;fl2*10000+asq*100+rsq")
+    Call:domove(m)
+    If(cp==6||cp==-6)
+    {
+      Call:undomove()
+      Return("Value;mate-ply")
+    }
+    Call:ab(d-1,-be,-al)("Into;sc")
+    Set:sc("Value;-sc")
+    Call:undomove()
+    If(stopf==1)
+    {
+      Return("Value;0")
+    }
+    If(sc>bs[ply])
+    {
+      Return("Value;sc")
+    }
+    Return("Value;bs[ply]")
+  }
+  Set:bs("Index;ply","Value;-inf")
+  Call:gen()
+  Set:mc("Index;ply","Value;nc")
+  Set:mn("Index;ply","Value;nc+gb+191-qp")
+  Set:mk("Index;ply","Value;0")
+  While(mk[ply]<mn[ply])
+  {
+    Set:k("Value;mk[ply]")
+    Set:mk("Index;ply","Value;k+1")
+    Set:m("Value;ml[k<mc[ply]?ply*192+k:ply*192+191+mc[ply]-k]")
+    Call:domove(m)
+    If(cp==6||cp==-6)
+    {
+      Call:undomove()
+      Return("Value;mate-ply")
+    }
+    Call:ab(d-1,-be,-al)("Into;sc")
+    Set:sc("Value;-sc")
+    Call:undomove()
+    If(stopf==1)
+    {
+      Return("Value;0")
+    }
+    If(sc>bs[ply])
+    {
+      Set:bs("Index;ply","Value;sc")
+      If(sc>al)
+      {
+        Set:al("Value;sc")
+        If(al>=be)
+        {
+          Return("Value;sc")
+        }
+      }
+    }
+  }
+  If(bs[ply]==-inf)
+  {
+    Return("Value;0")
+  }
+  Return("Value;bs[ply]")
+}
+
+// legalidad exacta de un movimiento (kq0 = casilla del rey propio)
+Def:islegal(m0,kq0)
+{
+  Set:lf0("Value;floor(m0/100)%100")
+  Set:kt("Value;lf0==kq0?m0%100:kq0")
+  Call:domove(m0)
+  Call:attacked(kt,side)("Into;atk")
+  Call:undomove()
+  Return("Value;1-atk")
+}
+
+// busca el mejor movimiento para el bando que mueve (profundizacion
+// iterativa con limite de tiempo)
+Def:think()
+{
+  Set:nodes("Value;0")
+  Set:stopf("Value;0")
+  Set:bestm("Value;0")
+  Set:bsc("Value;0")
+  Set:reach("Value;0")
+  Set:ply("Value;0")
+  Call:setking()
+  Call:fullev()
+  Call:gen()
+  Set:tnc("Value;nc")
+  Set:ttot("Value;nc+gb+191-qp")
+  Call:findking(side)
+  Set:kq("Value;kfound")
+  Set:rn("Value;0")
+  For:ri(0,ttot)
+  {
+    Set:m("Value;ml[ri<tnc?ri:191+tnc-ri]")
+    Call:islegal(m,kq)("Into;lg")
+    If(lg==1)
+    {
+      Set:rml("Index;rn","Value;m")
+      Set:rn("Value;rn+1")
+    }
+  }
+  If(rn==0)
+  {
+    Return("Value;0")
+  }
+  If(rn==1)
+  {
+    Set:bestm("Value;rml[0]")
+    Return("Value;0")
+  }
+  For:ri(rn-1,0,-1)
+  {
+    Set:rj("Value;rnd(0,ri)")
+    Set:tmp0("Value;rml[ri]")
+    Set:rml("Index;ri","Value;rml[rj]")
+    Set:rml("Index;rj","Value;tmp0")
+  }
+  Set:t0("Value;t")
+  Set:dcur("Value;1")
+  While(dcur<=maxd)
+  {
+    If(dcur==1)
+    {
+      Set:tl("Value;1000000000")
+    }
+    Else
+    {
+      Set:tl("Value;t0+budget")
+    }
+    Set:ra("Value;-inf")
+    Set:bi("Value;0")
+    Set:bsc2("Value;-inf")
+    For:ri(0,rn)
+    {
+      Call:domove(rml[ri])
+      Call:ab(dcur-1,-inf,-ra)("Into;sc")
+      Set:sc("Value;-sc")
+      Call:undomove()
+      If(stopf==1)
+      {
+        Break
+      }
+      If(sc>=29000)
+      {
+        Call:domove(rml[ri])
+        Call:findking(side)
+        Call:attacked(kfound,-side)("Into;atk")
+        Call:undomove()
+        If(atk==0)
+        {
+          Set:sc("Value;0")
+        }
+      }
+      If(lvl==1)
+      {
+        Set:sc("Value;sc+rnd(0,70)")
+      }
+      If(sc>bsc2)
+      {
+        Set:bsc2("Value;sc")
+        Set:bi("Value;ri")
+        If(sc>ra)
+        {
+          Set:ra("Value;sc")
+        }
+      }
+    }
+    If(stopf==1)
+    {
+      Break
+    }
+    Set:bestm("Value;rml[bi]")
+    Set:bsc("Value;bsc2")
+    Set:reach("Value;dcur")
+    If(bi>0)
+    {
+      Set:tmp0("Value;rml[0]")
+      Set:rml("Index;0","Value;rml[bi]")
+      Set:rml("Index;bi","Value;tmp0")
+    }
+    If(bsc>=29000)
+    {
+      Break
+    }
+    If((t-t0)*4>budget)
+    {
+      Break
+    }
+    Set:dcur("Value;dcur+1")
+  }
+  If(bestm==0)
+  {
+    Set:bestm("Value;rml[0]")
+  }
+  Set:info1("Text;Prof {reach} Nod {nodes}")
+  Set:info2("Text;Maq: {abs(bsc)>20000?'Mate':fix(bsc/100,1)}")
+}
+
+// ====================================================================
+//  Reglas del juego: fin de partida, repeticiones, material
+// ====================================================================
+Def:poskey()
+{
+  Set:pk("Value;side*7+cr*131+ep*977")
+  For:ph(21,99)
+  {
+    If(bd[ph]!=0&&bd[ph]!=99)
+    {
+      Set:pk("Value;pk+bd[ph]*zk[ph]")
+    }
+  }
+}
+
+Def:repcount()
+{
+  Set:rep("Value;0")
+  Each:hv(hk)
+  {
+    If(hv==pk)
+    {
+      Set:rep("Value;rep+1")
+    }
+  }
+}
+
+Def:insufficient()
+{
+  Set:insuf("Value;0")
+  Set:npw("Value;0")
+  Set:nmn("Value;0")
+  For:ii(21,99)
+  {
+    Set:iv("Value;abs(bd[ii])")
+    If(iv==1||iv==4||iv==5)
+    {
+      Set:npw("Value;npw+1")
+    }
+    ElseIf(iv==2||iv==3)
+    {
+      Set:nmn("Value;nmn+1")
+    }
+  }
+  If(npw==0&&nmn<=1)
+  {
+    Set:insuf("Value;1")
+  }
+}
+
+// lm = 1 si el bando que mueve tiene algun movimiento legal
+Def:anylegal(kq0)
+{
+  Set:ply("Value;0")
+  Call:gen()
+  Set:lm("Value;0")
+  Set:atot("Value;nc+gb+191-qp")
+  Set:anc("Value;nc")
+  For:ai(0,atot)
+  {
+    Set:am("Value;ml[ai<anc?ai:191+anc-ai]")
+    Call:islegal(am,kq0)("Into;lg")
+    If(lg==1)
+    {
+      Set:lm("Value;1")
+      Break
+    }
+  }
+}
+
+// over: 0 sigue, 1 jaque mate, 2 ahogado, 3 regla 50, 4 material, 5 repeticion
+Def:checkend()
+{
+  Set:over("Value;0")
+  Set:ck("Value;0")
+  Call:findking(side)
+  Set:kq("Value;kfound")
+  Call:attacked(kq,-side)("Into;atk")
+  Set:inchk("Value;atk")
+  If(inchk==1)
+  {
+    Set:ck("Value;kq")
+  }
+  Call:anylegal(kq)
+  If(lm==0)
+  {
+    If(inchk==1)
+    {
+      Set:over("Value;1")
+    }
+    Else
+    {
+      Set:over("Value;2")
+    }
+  }
+  ElseIf(hm>=100)
+  {
+    Set:over("Value;3")
+  }
+  Else
+  {
+    Call:repcount()
+    If(rep>=3)
+    {
+      Set:over("Value;5")
+    }
+    Else
+    {
+      Call:insufficient()
+      If(insuf==1)
+      {
+        Set:over("Value;4")
+      }
+    }
+  }
+}
+
+// ====================================================================
+//  Partida
+// ====================================================================
+Def:newgame()
+{
+  For:ni(0,120)
+  {
+    Set:bd("Index;ni","Value;99")
+  }
+  For:nr(0,8)
+  {
+    For:nq2(0,8)
+    {
+      Set:bd("Index;21+nr*10+nq2","Value;0")
+    }
+  }
+  For:nf(0,8)
+  {
+    Set:bd("Index;21+nf","Value;-back[nf]")
+    Set:bd("Index;31+nf","Value;-1")
+    Set:bd("Index;81+nf","Value;1")
+    Set:bd("Index;91+nf","Value;back[nf]")
+  }
+  Set:side("Value;1")
+  Set:cr("Value;15")
+  Set:ep("Value;0")
+  Set:ply("Value;0")
+  Set:hm("Value;0")
+  Set:over("Value;0")
+  Set:sel("Value;0")
+  Set:lf("Value;0")
+  Set:lt("Value;0")
+  Set:lastmv("Text;")
+  Set:info1("Text;")
+  Set:info2("Text;")
+  Call:cleartargets()
+  Var:hist("List;")
+  Var:hk("List;")
+  Call:fullev()
+  Call:poskey()
+  Push:hk("Value;pk")
+}
+
+// juega un movimiento de verdad (lo registra en el historial)
+Def:applyreal(m0)
+{
+  Set:hz("Value;(abs(bd[floor(m0/100)%100])==1||bd[m0%100]!=0)?0:1")
+  Call:domove(m0)
+  Set:ply("Value;0")
+  Set:hm("Value;hz==1?hm+1:0")
+  Set:lf("Value;mf")
+  Set:lt("Value;mt")
+  Set:lastmv("Text;Ult: {String.fromCharCode(96+mf%10)}{10-floor(mf/10)}{String.fromCharCode(96+mt%10)}{10-floor(mt/10)}")
+  Push:hist("Value;m0")
+  Call:poskey()
+  Push:hk("Value;pk")
+}
+
+Def:cleartargets()
+{
+  For:ti2(0,tn)
+  {
+    Set:tmark("Index;tgs[ti2]","Value;0")
+  }
+  Set:tn("Value;0")
+}
+
+// movimientos legales de la pieza seleccionada
+Def:calctargets()
+{
+  Call:cleartargets()
+  Set:ply("Value;0")
+  Call:gen()
+  Set:cnc("Value;nc")
+  Set:ctot("Value;nc+gb+191-qp")
+  Call:findking(side)
+  Set:ckq("Value;kfound")
+  For:ci(0,ctot)
+  {
+    Set:cm("Value;ml[ci<cnc?ci:191+cnc-ci]")
+    If(floor(cm/100)%100==sel)
+    {
+      Call:islegal(cm,ckq)("Into;lg")
+      If(lg==1)
+      {
+        Set:tgs("Index;tn","Value;cm%100")
+        Set:tgm("Index;tn","Value;cm")
+        Set:tmark("Index;cm%100","Value;1")
+        Set:tn("Value;tn+1")
+      }
+    }
+  }
+}
+
+Def:msgidle()
+{
+  Set:msg2("Text;")
+  If(over==0)
+  {
+    If(side==human)
+    {
+      Set:msg1("Text;Tu turno")
+    }
+    Else
+    {
+      Set:msg1("Text;Turno maquina")
+    }
+    If(ck>0)
+    {
+      Set:msg2("Text;Jaque!")
+    }
+  }
+  ElseIf(over==1)
+  {
+    Set:msg1("Text;Jaque mate")
+    If(side==human)
+    {
+      Set:msg2("Text;Gana la maquina")
+    }
+    Else
+    {
+      Set:msg2("Text;Ganaste!")
+    }
+  }
+  ElseIf(over==2)
+  {
+    Set:msg1("Text;Tablas")
+    Set:msg2("Text;Rey ahogado")
+  }
+  ElseIf(over==3)
+  {
+    Set:msg1("Text;Tablas")
+    Set:msg2("Text;Regla de 50 mov")
+  }
+  ElseIf(over==4)
+  {
+    Set:msg1("Text;Tablas")
+    Set:msg2("Text;Falta de material")
+  }
+  Else
+  {
+    Set:msg1("Text;Tablas")
+    Set:msg2("Text;Triple repeticion")
+  }
+}
+
+// ====================================================================
+//  Dibujo
+// ====================================================================
+Def:drawboard()
+{
+  Screen:Clear("Color;#16161a")
+  For:rr(0,8)
+  {
+    For:cc(0,8)
+    {
+      Set:dsq("Value;21+rr*10+cc")
+      Set:sx("Value;flip==0?10+cc*20:150-cc*20")
+      Set:sy("Value;flip==0?10+rr*20:150-rr*20")
+      Set:pc("Value;bd[dsq]")
+      If(dsq==sel)
+      {
+        Screen:Rect(sx,sy,20,20)("Color;#f6f669")
+      }
+      ElseIf(dsq==ck)
+      {
+        Screen:Rect(sx,sy,20,20)("Color;#e05555")
+      }
+      ElseIf(tmark[dsq]==1&&pc!=0)
+      {
+        Screen:Rect(sx,sy,20,20)("Color;#e58a8a")
+      }
+      ElseIf(dsq==lf||dsq==lt)
+      {
+        Screen:Rect(sx,sy,20,20)("Color;#cdd26a")
+      }
+      ElseIf((rr+cc)%2==1)
+      {
+        Screen:Rect(sx,sy,20,20)("Color;#b58863")
+      }
+      Else
+      {
+        Screen:Rect(sx,sy,20,20)("Color;#f0d9b5")
+      }
+      If(tmark[dsq]==1&&pc==0)
+      {
+        Screen:Circle(sx+10,sy+10,4)("Color;#3d9a50")
+      }
+      If(pc>0)
+      {
+        Screen:Circle(sx+10,sy+10,9)("Color;#303030")
+        Screen:Circle(sx+10,sy+10,8)("Color;#fafafa")
+        Screen:Text(sx+6,sy+6)("Text;{letters.charAt(pc)}","Color;#202020")
+      }
+      ElseIf(pc<0&&pc>-7)
+      {
+        Screen:Circle(sx+10,sy+10,9)("Color;#d8d8d8")
+        Screen:Circle(sx+10,sy+10,8)("Color;#2a2a2a")
+        Screen:Text(sx+6,sy+6)("Text;{letters.charAt(-pc)}","Color;#f0f0f0")
+      }
+    }
+  }
+  For:cc(0,8)
+  {
+    Screen:Text(16+cc*20,172)("Text;{String.fromCharCode(flip==0?97+cc:104-cc)}","Color;#8a8a8a")
+  }
+  For:rr(0,8)
+  {
+    Screen:Text(2,14+rr*20)("Text;{flip==0?8-rr:rr+1}","Color;#8a8a8a")
+  }
+}
+
+Def:drawpanel()
+{
+  Screen:Rect(174,0,146,180)("Color;#16161a")
+  Screen:Text(182,8)("Text;AJEDREZ LOG+","Color;#ffd479")
+  Screen:Text(182,24)("Text;{msg1}","Color;#ffffff")
+  If(msg2.length>0)
+  {
+    Screen:Text(182,36)("Text;{msg2}","Color;#ff9a9a")
+  }
+  If(lastmv.length>0)
+  {
+    Screen:Text(182,52)("Text;{lastmv}","Color;#9be7b4")
+  }
+  If(info1.length>0)
+  {
+    Screen:Text(182,64)("Text;{info1}","Color;#88aaaa")
+    Screen:Text(182,76)("Text;{info2}","Color;#88aaaa")
+  }
+  If(lvl==1)
+  {
+    Set:lvtxt("Text;Nivel: facil")
+  }
+  ElseIf(lvl==2)
+  {
+    Set:lvtxt("Text;Nivel: medio")
+  }
+  Else
+  {
+    Set:lvtxt("Text;Nivel: dificil")
+  }
+  If(human==1)
+  {
+    Set:sdtxt("Text;Juegas: blancas")
+  }
+  Else
+  {
+    Set:sdtxt("Text;Juegas: negras")
+  }
+  Screen:Rect(180,96,136,14)("Color;#2d4059")
+  Screen:Text(186,99)("Text;Nueva partida","Color;#ffffff")
+  Screen:Rect(180,114,136,14)("Color;#2d4059")
+  Screen:Text(186,117)("Text;Deshacer","Color;#ffffff")
+  Screen:Rect(180,132,136,14)("Color;#2d4059")
+  Screen:Text(186,135)("Text;{lvtxt}","Color;#ffffff")
+  Screen:Rect(180,150,136,14)("Color;#2d4059")
+  Screen:Text(186,153)("Text;{sdtxt}","Color;#ffffff")
+}
+
+Def:drawall()
+{
+  Call:drawboard()
+  Call:drawpanel()
+}
+
+// ====================================================================
+//  Control: turno de la maquina, botones y toques
+// ====================================================================
+Def:enginemove()
+{
+  Set:msg1("Text;Pensando...")
+  Set:msg2("Text;")
+  Call:drawall()
+  Wait("ms;40")
+  Call:think()
+  If(bestm>0)
+  {
+    Call:applyreal(bestm)
+  }
+  Call:checkend()
+  Call:msgidle()
+  Call:drawall()
+}
+
+Def:setlevel()
+{
+  If(lvl==1)
+  {
+    Set:maxd("Value;2")
+    Set:budget("Value;700")
+  }
+  ElseIf(lvl==2)
+  {
+    Set:maxd("Value;5")
+    Set:budget("Value;2500")
+  }
+  Else
+  {
+    Set:maxd("Value;8")
+    Set:budget("Value;7000")
+  }
+}
+
+Def:startgame()
+{
+  Call:newgame()
+  Set:flip("Value;human==1?0:1")
+  Call:checkend()
+  Call:msgidle()
+  Call:drawall()
+  If(side!=human)
+  {
+    Call:enginemove()
+  }
+}
+
+Def:doundo()
+{
+  Set:ucnt("Value;side==human?2:1")
+  If(hist.length>=ucnt)
+  {
+    Set:keep("Value;hist.length-ucnt")
+    Var:tmp("List;")
+    For:ui(0,keep)
+    {
+      Push:tmp("Value;hist[ui]")
+    }
+    Call:newgame()
+    For:ui(0,keep)
+    {
+      Call:applyreal(tmp[ui])
+    }
+    Call:checkend()
+    Call:msgidle()
+    Call:drawall()
+  }
+}
+
+Def:afterhuman()
+{
+  Call:checkend()
+  Call:msgidle()
+  If(over==0)
+  {
+    Call:enginemove()
+  }
+  Else
+  {
+    Call:drawall()
+  }
+}
+
+Def:handleclick()
+{
+  If(mx>=180)
+  {
+    If(my>=96&&my<110)
+    {
+      Call:startgame()
+    }
+    ElseIf(my>=114&&my<128)
+    {
+      Call:doundo()
+    }
+    ElseIf(my>=132&&my<146)
+    {
+      Set:lvl("Value;lvl%3+1")
+      Call:setlevel()
+      Call:drawall()
+    }
+    ElseIf(my>=150&&my<164)
+    {
+      Set:human("Value;-human")
+      Call:startgame()
+    }
+  }
+  ElseIf(over==0&&side==human&&mx>=10&&mx<170&&my>=10&&my<170)
+  {
+    Set:hc("Value;floor((mx-10)/20)")
+    Set:hr("Value;floor((my-10)/20)")
+    Set:csq("Value;flip==0?21+hr*10+hc:98-hr*10-hc")
+    If(bd[csq]*human>0)
+    {
+      Set:sel("Value;csq")
+      Call:calctargets()
+      Call:drawall()
+    }
+    Else
+    {
+      Set:fnd("Value;-1")
+      For:ti(0,tn)
+      {
+        If(tgs[ti]==csq)
+        {
+          Set:fnd("Value;ti")
+        }
+      }
+      If(fnd>=0)
+      {
+        Set:mm("Value;tgm[fnd]")
+        Set:sel("Value;0")
+        Call:cleartargets()
+        Call:applyreal(mm)
+        Call:afterhuman()
+      }
+      Else
+      {
+        Set:sel("Value;0")
+        Call:cleartargets()
+        Call:drawall()
+      }
+    }
+  }
+}
+
+// ====================================================================
+//  Arranque
+// ====================================================================
+For:zi(0,120)
+{
+  Set:zk("Index;zi","Value;rnd(1,999983)")
+}
+Set:crm("Index;95","Value;12")
+Set:crm("Index;91","Value;13")
+Set:crm("Index;98","Value;14")
+Set:crm("Index;25","Value;3")
+Set:crm("Index;21","Value;7")
+Set:crm("Index;28","Value;11")
+Call:fillpv(1,tbp)
+Call:fillpv(2,tbn)
+Call:fillpv(3,tbb)
+Call:fillpv(4,tbr)
+Call:fillpv(5,tbq)
+Call:fillpv(6,tbk)
+Call:setlevel()
+
+On:Canvas("Click")
+{
+  If(busy==0)
+  {
+    Set:busy("Value;1")
+    Try
+    {
+      Call:handleclick()
+    }
+    Catch:err
+    {
+      Print("Error: {err}")
+    }
+    Set:busy("Value;0")
+  }
+}
+
+Set:busy("Value;1")
+Call:startgame()
+Set:busy("Value;0")
