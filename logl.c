@@ -117,7 +117,7 @@
   #include <x86intrin.h>
 #endif
 
-#define LOGL_VERSION "2.1"
+#define LOGL_VERSION "2.5"
 
 typedef long long ll;
 typedef unsigned long long ull;
@@ -567,9 +567,9 @@ static Node *compile(const char *e){
 }
 
 /* ---------------------------------------------------------------- Math */
-enum { F_abs, F_floor, F_ceil, F_round, F_trunc, F_sqrt, F_pow, F_min, F_max, F_sin, F_cos, F_tan, F_asin, F_acos, F_atan, F_atan2, F_exp, F_log, F_log2, F_log10, F_hypot, F_random, F_fround, F_sign, F_cbrt, F_rnd, F_fix, F_hex, F_bit, F_lo32, F_hi32, F_rol, F_ror, F_bswap, F_popcount, F_clz, F_ctz, F_wrap8, F_wrap16, F_wrap32, F_sext8, F_sext16, F_sext32, F_bswap16, F_clamp, F_lerp, F_pin, F_COUNT };
-static const char *FNN[] = {"abs","floor","ceil","round","trunc","sqrt","pow","min","max","sin","cos","tan","asin","acos","atan","atan2","exp","log","log2","log10","hypot","random","fround","sign","cbrt","rnd","fix","hex","bit","lo32","hi32","rol","ror","bswap","popcount","clz","ctz","wrap8","wrap16","wrap32","sext8","sext16","sext32","bswap16","clamp","lerp","pin"};
-static Val MATHV;
+enum { F_abs, F_floor, F_ceil, F_round, F_trunc, F_sqrt, F_pow, F_min, F_max, F_sin, F_cos, F_tan, F_asin, F_acos, F_atan, F_atan2, F_exp, F_log, F_log2, F_log10, F_hypot, F_random, F_fround, F_sign, F_cbrt, F_rnd, F_fix, F_hex, F_bit, F_lo32, F_hi32, F_rol, F_ror, F_bswap, F_popcount, F_clz, F_ctz, F_wrap8, F_wrap16, F_wrap32, F_sext8, F_sext16, F_sext32, F_bswap16, F_clamp, F_lerp, F_pin, F_fcc, F_COUNT };
+static const char *FNN[] = {"abs","floor","ceil","round","trunc","sqrt","pow","min","max","sin","cos","tan","asin","acos","atan","atan2","exp","log","log2","log10","hypot","random","fround","sign","cbrt","rnd","fix","hex","bit","lo32","hi32","rol","ror","bswap","popcount","clz","ctz","wrap8","wrap16","wrap32","sext8","sext16","sext32","bswap16","clamp","lerp","pin","fromCharCode"};
+static Val MATHV, STRV;   /* STRV: the "String" object (v2.5: String.fromCharCode, like the simulator) */
 static double elapsed_ms(void);
 static ull rngs = 88172645463325252ULL;
 static double rnd(void){ rngs ^= rngs << 13; rngs ^= rngs >> 7; rngs ^= rngs << 17; return (double)(rngs >> 11) / 9007199254740992.0; }
@@ -577,6 +577,12 @@ static double numarg(Val v){ if(v.t == T_NUM || v.t == T_BOOL) return v.u.n; ler
 static int pin_level(int n);   /* defined after the global state S */
 static Val callfn(int f, Val *a, int na){
   if(f == F_random) return Vn(rnd());
+  if(f == F_fcc){   /* String.fromCharCode(c1, c2, ...): codes below 128 are one byte, larger ones are written as UTF-8 */
+    Buf b = {0};
+    for(int i = 0; i < na; i++){ ll c = toint(a[i]) & 0xFFFF;
+      if(c < 128) bc(&b, (char)c); else if(c < 2048){ bc(&b, (char)(192 | (c >> 6))); bc(&b, (char)(128 | (c & 63))); }
+      else { bc(&b, (char)(224 | (c >> 12))); bc(&b, (char)(128 | ((c >> 6) & 63))); bc(&b, (char)(128 | (c & 63))); } }
+    char *t = btake(&b); Val r = Vsn(t ? t : "", b.n); free(t); return r; }
   if(f == F_pin){ if(na < 1) lerr("pin(n) needs a pin number"); return Vn(pin_level((int)numarg(a[0]))); }   /* v2.1: documented in ch. 6, missing in logl 2.0 */
   if(f >= F_hex && f <= F_bswap){   /* bit tools for low-level code */
     if(!na) lerr("Math: not enough arguments");
@@ -637,6 +643,7 @@ static Val callfn(int f, Val *a, int na){
 static void math_init(void){
   MATHV = Vd(); dset(DP(MATHV), "PI", Vn(M_PI)); dset(DP(MATHV), "E", Vn(M_E));
   for(int i = 0; i < F_COUNT; i++) dset(DP(MATHV), FNN[i], Vf(i));
+  STRV = Vd(); dset(DP(STRV), "fromCharCode", Vf(F_fcc));
 }
 
 /* ---------------------------------------------------------------- evaluacion */
@@ -686,6 +693,46 @@ static Val methods(Val o, const char *name, Val *a, int na){
     if(!strcmp(name, "indexOf")){ if(!na || a[0].t != T_STR) lerr("indexOf needs a string"); char *p = strstr(s, CSTR(a[0])); return Vn(p ? p - s : -1); }
     if(!strcmp(name, "charCodeAt")){ ll i = na ? toint(a[0]) : 0; if(i < 0 || i >= len) lerr("Index out of range"); return Vn((unsigned char)s[i]); }
     if(!strcmp(name, "slice")){ int st, en; slice_idx(len, a, na, &st, &en); return Vsn(s + st, en - st); }
+    /* v2.5: more JavaScript-like text methods, so programs written in the simulator run unchanged: charAt, substring, substr, lastIndexOf, startsWith, endsWith,
+     * repeat, padStart, padEnd, trimStart, trimEnd, replace, replaceAll, split (returns a list). */
+    if(!strcmp(name, "charAt")){ ll i = na ? toint(a[0]) : 0; if(i < 0 || i >= len) return Vs(""); return Vsn(s + i, 1); }
+    if(!strcmp(name, "substring")){ ll st = na > 0 ? toint(a[0]) : 0, en = na > 1 ? toint(a[1]) : len; if(st < 0) st = 0; if(en < 0) en = 0; if(st > len) st = len; if(en > len) en = len; if(st > en){ ll t2 = st; st = en; en = t2; } return Vsn(s + st, (int)(en - st)); }
+    if(!strcmp(name, "substr")){ ll st = na > 0 ? toint(a[0]) : 0, n2 = na > 1 ? toint(a[1]) : len; if(st < 0){ st += len; if(st < 0) st = 0; } if(st > len) st = len; if(n2 < 0) n2 = 0; if(st + n2 > len) n2 = len - st; return Vsn(s + st, (int)n2); }
+    if(!strcmp(name, "startsWith") || !strcmp(name, "endsWith")){
+      if(!na) lerr("%s needs a text", name); char *p = jstr(a[0]); int pl = (int)strlen(p);
+      int ok = pl <= len && (name[0] == 's' ? !memcmp(s, p, pl) : !memcmp(s + len - pl, p, pl)); free(p); return Vb(ok); }
+    if(!strcmp(name, "lastIndexOf")){
+      if(!na) lerr("lastIndexOf needs a text"); char *p = jstr(a[0]); int pl = (int)strlen(p), ix = -1;
+      for(int i = len - pl; i >= 0; i--) if(!memcmp(s + i, p, pl)){ ix = i; break; } free(p); return Vn(ix); }
+    if(!strcmp(name, "repeat")){
+      ll k = na ? toint(a[0]) : 0; if(k < 0 || (len && k > 10000000 / len)) lerr("repeat: invalid count");
+      Buf b = {0}; for(ll i = 0; i < k; i++) bcat(&b, s, len); char *t = btake(&b); Val r = Vsn(t ? t : "", b.n); free(t); return r; }
+    if(!strcmp(name, "padStart") || !strcmp(name, "padEnd")){
+      ll w = na ? toint(a[0]) : 0; char *pd = na > 1 ? jstr(a[1]) : xs(" "); int pl = (int)strlen(pd);
+      if(w > 10000000) lerr("pad: width too large");
+      if(w <= len || pl == 0){ free(pd); return Vsn(s, len); }
+      int fill = (int)(w - len); Buf b = {0};
+      if(name[3] == 'E') bcat(&b, s, len);
+      for(int i = 0; i < fill; i++) bc(&b, pd[i % pl]);
+      if(name[3] == 'S') bcat(&b, s, len);
+      free(pd); char *t = btake(&b); Val r = Vsn(t, b.n); free(t); return r; }
+    if(!strcmp(name, "trimStart") || !strcmp(name, "trimEnd")){
+      int a0 = 0, e0 = len; if(name[4] == 'S') while(a0 < e0 && isspace((unsigned char)s[a0])) a0++; else while(e0 > a0 && isspace((unsigned char)s[e0 - 1])) e0--;
+      return Vsn(s + a0, e0 - a0); }
+    if(!strcmp(name, "replace") || !strcmp(name, "replaceAll")){
+      if(na < 2) lerr("%s needs two texts", name); char *f = jstr(a[0]), *to = jstr(a[1]); int fl = (int)strlen(f), tl = (int)strlen(to), all = name[7] == 'A';
+      Buf b = {0}; int i = 0, done = 0;
+      while(i < len){
+        if(fl > 0 && (all || !done) && i + fl <= len && !memcmp(s + i, f, fl)){ bcat(&b, to, tl); i += fl; done = 1; }
+        else bc(&b, s[i++]);
+      }
+      free(f); free(to); char *t = btake(&b); Val r = Vsn(t ? t : "", b.n); free(t); return r; }
+    if(!strcmp(name, "split")){
+      Val r = Vl(); char *sep = na ? jstr(a[0]) : NULL; int sl = sep ? (int)strlen(sep) : 0;
+      if(!sep){ lpush(LP(r), Vsn(s, len)); }
+      else if(sl == 0){ for(int i = 0; i < len; i++) lpush(LP(r), Vsn(s + i, 1)); }
+      else { int st = 0; for(int i = 0; i + sl <= len; ){ if(!memcmp(s + i, sep, sl)){ lpush(LP(r), Vsn(s + st, i - st)); i += sl; st = i; } else i++; } lpush(LP(r), Vsn(s + st, len - st)); }
+      free(sep); return r; }
   } else if(o.t == T_LIST){
     List *l = LP(o);
     if(!strcmp(name, "includes") || !strcmp(name, "indexOf")){
@@ -726,6 +773,7 @@ static Val eval(Node *n, Scope *sc){
     if(!strcmp(n->s, "null") || !strcmp(n->s, "undefined")) return Vu();
     if(!strcmp(n->s, "Infinity")) return Vn(INFINITY); if(!strcmp(n->s, "NaN")) return Vn(NAN);
     if(!strcmp(n->s, "Math")) return vref(MATHV);
+    if(!strcmp(n->s, "String")) return vref(STRV);
     if(!strcmp(n->s, "t")) return Vn(elapsed_ms());
     Val *m = dget(DP(MATHV), n->s); if(m) return vref(*m);
     lerr("Undeclared variable: %s", n->s);
